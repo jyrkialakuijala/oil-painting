@@ -1,0 +1,418 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Oil painting</title>
+<style>
+html,body{margin:0;height:100%;background:#24231f;color:#e9e4d8;font:14px/1.4 system-ui,sans-serif;overflow:hidden}
+canvas{position:fixed;inset:0;width:100%;height:100%;touch-action:none;cursor:grab}
+#panel{position:fixed;right:12px;top:12px;width:232px;background:#1a1916e6;border:1px solid #45423a;border-radius:6px;padding:8px 12px}
+#panel summary{cursor:pointer;font-weight:600}
+label{display:block;margin-top:8px}label span{float:right;color:#b5ad9b;font-variant-numeric:tabular-nums}
+button{width:100%;background:#2c2a25;color:inherit;border:1px solid #55513f;border-radius:4px;padding:5px;cursor:pointer}
+input[type=range],select{width:100%;box-sizing:border-box;margin:3px 0 0;accent-color:#c98b3c}
+select{background:#2c2a25;color:inherit;border:1px solid #55513f;border-radius:4px;padding:4px}
+#help{color:#b5ad9b;font-size:12px;margin:10px 0 2px}
+#still{position:fixed;inset:0;display:none;place-items:center;text-align:center}#still img{max-width:90vw;max-height:80vh}
+#time{position:fixed;left:12px;right:268px;bottom:12px;display:none;gap:10px;align-items:center;background:#1a1916e6;border:1px solid #45423a;border-radius:6px;padding:8px 12px;flex-wrap:wrap}
+#time button,#time select{width:auto}#time input{flex:1 1 200px;width:auto;margin:0}#what{flex-basis:100%;color:#b5ad9b;font-size:12px;font-variant-numeric:tabular-nums}
+@media(max-width:700px){#time{right:12px}#panel{width:180px}}
+</style></head><body>
+<canvas id="view" aria-label="The painting; drag to turn it"></canvas>
+<details id="panel" open><summary>Light and varnish</summary>
+<label>Lamp<select id="lamp"></select></label>
+<label>Eye adapts to the lamp<span></span><input type="range" id="adapt" min="0" max="1" step="0.01" value="0.8"></label>
+<label>Light, direction<span></span><input type="range" id="azimuth" min="0" max="360" step="1" value="130"></label>
+<label>Light, height<span></span><input type="range" id="elevation" min="5" max="88" step="1" value="48"></label>
+<label>Light from all around<span></span><input type="range" id="ambient" min="0" max="1" step="0.01" value="0.4"></label>
+<label>Varnish<span></span><input type="range" id="varnish" min="0" max="1" step="0.01" value="0.35"></label>
+<label>Yellowing of the varnish<span></span><input type="range" id="age" min="0" max="1" step="0.01" value="0"></label>
+<label>Relief<span></span><input type="range" id="relief" min="0" max="4" step="0.05" value="1"></label>
+<label>Show<select id="mode"><option value="0">Painting</option><option value="1">Relief alone</option></select></label>
+<p><button id="save" type="button">Save this view</button></p>
+<p id="help">Drag: turn. Wheel or pinch: nearer. Shift or right button and drag: shift. Alt and drag: move the light. Double click: reset.</p>
+</details>
+<div id="time"><button id="play" type="button">Paint</button><input type="range" id="stroke" min="0" step="1" aria-label="Stroke">
+<select id="speed" aria-label="Speed"><option value="3">3 strokes / s</option><option value="20">20 strokes / s</option><option value="100" selected>100 strokes / s</option><option value="500">500 strokes / s</option></select>
+<span id="what"></span></div>
+<div id="still"><div><img alt="The painting" src="data:image/jpeg;base64,STILL_BASE64"><p id="why"></p></div></div>
+<script type="text/plain" id="data">DATA_BASE64</script>
+<script type="text/plain" id="engine">ENGINE_BASE64</script>
+<script type="text/plain" id="strokes">STROKES_BASE64</script>
+<script type="text/plain" id="worker">WORKER_SOURCE</script>
+<script type="module">
+const meta = /*META*/null;
+window.problems = [];
+const $ = id => document.getElementById(id);
+const fail = m => { $('still').style.display = 'grid'; $('why').textContent = m; $('panel').style.display = 'none'; document.title = 'still: ' + m; };
+
+// Lamps: relative power in the 16 bands, 400..700 nm in steps of 20 nm (narrow lines are averaged over their band).
+const nm = Array.from({length: 16}, (_, i) => 400 + 20 * i);
+const planck = T => nm.map(l => Math.pow(l / 560, -5) / (Math.exp(1.4388e7 / (l * T)) - 1));
+const bell = (l, m, a, b) => Math.exp(-0.5 * ((l - m) / (l < m ? a : b)) ** 2);
+const d65 = [82.75,93.43,104.86,117.81,115.92,109.35,104.79,104.41,100,95.79,90.01,87.70,83.70,80.21,78.28,71.61];
+const lamps = {
+  'Daylight (D65)': d65,
+  'North window, blue sky': planck(9000),
+  'Tungsten bulb, 2856 K': planck(2856),
+  'Candle, 1900 K': planck(1900),
+  'Warm white LED': nm.map(l => 0.45 * bell(l, 452, 9, 11) + bell(l, 605, 55, 60)),
+  'Cool white LED': nm.map(l => 1.3 * bell(l, 450, 9, 11) + 0.8 * bell(l, 560, 45, 65)),
+  'Fluorescent tube, three bands': nm.map(l => 0.08 + 0.55 * bell(l, 440, 10, 12) + 0.35 * bell(l, 488, 7, 7) + 1.3 * bell(l, 545, 7, 7) + 1.2 * bell(l, 612, 7, 7)),
+  'Sodium street lamp': nm.map(l => 0.01 + bell(l, 589, 8, 8)),
+};
+const cmf = nm.map(l => [
+  1.056 * bell(l, 599.8, 37.9, 31) + 0.362 * bell(l, 442, 16, 26.7) - 0.065 * bell(l, 501.1, 20.4, 26.2),
+  0.821 * bell(l, 568.8, 46.9, 40.5) + 0.286 * bell(l, 530.9, 16.3, 31.1),
+  1.217 * bell(l, 437, 11.8, 36) + 0.681 * bell(l, 459, 26, 13.8)]);
+const toRgb = [[3.2406,-1.5372,-0.4986],[-0.9689,1.8758,0.0415],[0.0557,-0.2040,1.0570]];
+
+// For each band, the linear sRGB that a white surface returns under the lamp. The eye adapts by the lamp's white.
+function weights(power, adapt) {
+  const xyzOf = p => [0, 1, 2].map(k => p.reduce((s, e, i) => s + e * cmf[i][k], 0));
+  const white = xyzOf(power), day = xyzOf(d65), out = [];
+  const rgbOf = v => toRgb.map(r => r[0] * v[0] + r[1] * v[1] + r[2] * v[2]);
+  const lampRgb = rgbOf(white.map(v => v / white[1])).map(v => Math.max(v, 0.02)), dayRgb = rgbOf(day.map(v => v / day[1]));
+  const gain = lampRgb.map((v, i) => Math.pow(1 / v, adapt) * Math.pow(1 / dayRgb[i], 1 - adapt));
+  for (let i = 0; i < 16; i++) { const c = rgbOf(cmf[i].map(v => v * power[i] / white[1])); out.push(c.map((v, k) => v * gain[k])); }
+  return out;
+}
+
+const shader = /* wgsl */`
+struct U {
+  viewProj: mat4x4f, eye: vec4f, light: vec4f,      // light: direction, ambient share
+  size: vec4f,                                       // half width, half height (m), pixel (m), relief scale
+  look: vec4f,                                       // varnish, yellowing, mode, largest height (m)
+  mean: array<vec4f, 4>, basis: array<vec4f, 32>,    // 8 components of 16 bands
+  red: array<vec4f, 4>, green: array<vec4f, 4>, blue: array<vec4f, 4>,
+};
+@group(0) @binding(0) var<uniform> u: U;
+@group(0) @binding(1) var tex0: texture_2d<f32>;
+@group(0) @binding(2) var tex1: texture_2d<f32>;
+@group(0) @binding(3) var surf: texture_2d<f32>;     // height (mm), oil, squared slope
+@group(0) @binding(4) var smp: sampler;
+struct V { @builtin(position) p: vec4f, @location(0) w: vec3f, @location(1) @interpolate(flat) face: u32 };
+
+@vertex fn vs(@builtin(vertex_index) i: u32) -> V {
+  let face = i / 6u;
+  var q = array<vec2f, 6>(vec2f(-1, -1), vec2f(1, -1), vec2f(1, 1), vec2f(-1, -1), vec2f(1, 1), vec2f(-1, 1))[i % 6u];
+  let t = 0.018;                                      // depth of the stretcher, m
+  var p: vec3f;
+  switch face {
+    case 0u { p = vec3f(q * u.size.xy, 0); }
+    case 1u { p = vec3f(-q.x * u.size.x, q.y * u.size.y, -t); }
+    case 2u { p = vec3f(q.x * u.size.x, u.size.y, -0.5 * t - 0.5 * t * q.y); }
+    case 3u { p = vec3f(q.x * u.size.x, -u.size.y, -0.5 * t + 0.5 * t * q.y); }
+    case 4u { p = vec3f(u.size.x, q.y * u.size.y, -0.5 * t - 0.5 * t * q.x); }
+    default { p = vec3f(-u.size.x, q.y * u.size.y, -0.5 * t + 0.5 * t * q.x); }
+  }
+  return V(u.viewProj * vec4f(p, 1), p, face);
+}
+
+fn uvOf(p: vec2f) -> vec2f { return vec2f(0.5 + 0.5 * p.x / u.size.x, 0.5 - 0.5 * p.y / u.size.y); }
+fn height(uv: vec2f, lod: f32) -> f32 { return textureSampleLevel(surf, smp, uv, lod).x * 0.001 * u.size.w; }
+fn normalAt(uv: vec2f, lod: f32) -> vec3f {
+  let e = exp2(max(lod, 0.0)) * u.size.z;             // m
+  let d = vec2f(e / (2 * u.size.x), e / (2 * u.size.y));
+  let gx = height(uv + vec2f(d.x, 0), lod) - height(uv - vec2f(d.x, 0), lod);
+  let gy = height(uv - vec2f(0, d.y), lod) - height(uv + vec2f(0, d.y), lod);
+  return normalize(vec3f(-gx, -gy, 2 * e));
+}
+fn ggx(n: vec3f, v: vec3f, l: vec3f, rough: f32) -> f32 {  // reflected share of the lamp's light, times n.l
+  let h = normalize(v + l);
+  let nl = max(dot(n, l), 0.0); let nv = max(dot(n, v), 0.02); let nh = max(dot(n, h), 0.0);
+  let a = rough * rough; let a2 = a * a;
+  let d = a2 / (3.14159 * pow(nh * nh * (a2 - 1) + 1, 2.0));
+  let k = a / 2;
+  let g = 1 / ((nl * (1 - k) + k) * (nv * (1 - k) + k) * 4);
+  let f = 0.04 + 0.96 * pow(1 - max(dot(v, h), 0.0), 5.0);
+  return 3.14159 * d * g * f * nl;
+}
+fn room(d: vec3f) -> f32 {  // a dim room with a tall window at the upper left, behind the viewer
+  let win = smoothstep(0.18, 0.05, abs(d.x + 0.62)) * smoothstep(0.42, 0.25, abs(d.y - 0.35)) * step(0.0, d.z);
+  return 0.10 + 0.12 * max(d.y, 0.0) + 1.6 * win;
+}
+fn encode(c: vec3f) -> vec3f {
+  let x = clamp(c, vec3f(0), vec3f(1));
+  return select(1.055 * pow(x, vec3f(1 / 2.4)) - 0.055, 12.92 * x, x <= vec3f(0.0031308));
+}
+
+@fragment fn fs(in: V) -> @location(0) vec4f {
+  let lod0 = log2(max(length(dpdx(in.w)), length(dpdy(in.w))) / u.size.z);
+  let v = normalize(u.eye.xyz - in.w);
+  let l = u.light.xyz;
+  if (in.face != 0u) {                                // cloth on the sides, wood behind
+    var n = array<vec3f, 6>(vec3f(0, 0, 1), vec3f(0, 0, -1), vec3f(0, 1, 0), vec3f(0, -1, 0), vec3f(1, 0, 0), vec3f(-1, 0, 0))[in.face];
+    let weave = 0.92 + 0.08 * sin(in.w.x * 9000) * sin(in.w.y * 9000) * smoothstep(1.0, 0.0, lod0);
+    var c = vec3f(0.42, 0.36, 0.27) * weave;
+    let e = u.size.xy - abs(in.w.xy);
+    if (in.face == 1u && min(e.x, e.y) < 0.035) { c = vec3f(0.44, 0.29, 0.16); }
+    return vec4f(encode(c * (0.25 + 0.75 * max(dot(n, l), 0.0))), 1);
+  }
+  let lod = max(lod0, 0.0);
+  // Relief: follow the ray of sight down from the highest paint to the surface.
+  let top = u.look.w * u.size.w;
+  var p = in.w + v * (top / max(v.z, 0.08));
+  let run = v * (1.6 * top / max(v.z, 0.08)) / 24;
+  var above = 0.0; var last = 0.0;
+  for (var i = 0; i < 24; i++) {
+    above = p.z - height(uvOf(p.xy), lod);
+    if (above <= 0) { p += run * (above / min(above - last, -1e-9)) ; break; }
+    last = above; p -= run;
+  }
+  let uv = uvOf(p.xy);
+  if (any(uv < vec2f(0)) || any(uv > vec2f(1))) { discard; }
+  let s = textureSampleLevel(surf, smp, uv, lod);
+  let n = normalAt(uv, lod);
+  // Cast shadow, softened with distance: a lamp of some size.
+  var lit = 1.0;
+  let z0 = height(uv, lod);
+  let flat = l / max(length(l.xy), 0.02);
+  for (var i = 1; i <= 20; i++) {
+    let t = u.size.z * exp2(lod) * f32(i) * (0.6 + 0.05 * f32(i));
+    if (flat.z * t > top) { break; }
+    let over = height(uvOf(p.xy + flat.xy * t), lod) - z0 - flat.z * t;
+    lit = min(lit, 1 - smoothstep(-0.06, 0.16, over / t));
+  }
+  let broad = height(uv, lod + 3.5);
+  let open = clamp(1 + 700 * (z0 - broad), 0.55, 1.08);  // valleys see less of the room
+  let direct = max(dot(n, l), 0.0) * lit;
+  let amb = u.light.w;
+
+  // The varnish: a clear layer whose own surface is smoother than the paint. Light crosses it twice, aslant.
+  let coat = u.look.x;
+  let sn = normalize(mix(n, normalAt(uv, lod + 2.2), 0.85 * coat));
+  let gone = max(s.z * u.size.w * u.size.w - (n.x * n.x + n.y * n.y) / (n.z * n.z), 0.0);  // slopes lost in the distance: rougher
+  let own = mix(0.52 - 0.22 * s.y, 0.17, coat);
+  let rough = clamp(sqrt(sqrt(pow(own, 4.0) + 0.5 * gone * (1 - 0.7 * coat))), 0.12, 0.9);
+  let r = reflect(-v, sn);
+  let fv = 0.04 + 0.96 * pow(1 - max(dot(sn, v), 0.0), 5.0);
+  let gloss = ggx(sn, v, l, rough) * lit * (1 - amb) * 0.6 + fv * room(r) * amb * (1 - 0.6 * rough) * open;
+  if (u.look.z > 0.5) { return vec4f(encode(vec3f(0.55 * ((1 - amb) * direct + amb * open) + gloss)), 1); }
+
+  // Sum over 16 bands: lamp x varnish (in and out) x paint x eye. Inside the oil light goes steeper (n = 1.5).
+  let c0 = textureSampleLevel(tex0, smp, uv, lod); let c1 = textureSampleLevel(tex1, smp, uv, lod);
+  let cosIn = sqrt(1 - (1 - pow(max(dot(sn, l), 0.0), 2.0)) / 2.25);
+  let cosOut = sqrt(1 - (1 - pow(max(dot(sn, v), 0.0), 2.0)) / 2.25);
+  let hollow = clamp(1 + 6000 * (broad - z0), 0.5, 2.5);  // varnish gathers in the valleys
+  let way = coat * hollow;
+  var rgb = vec3f(0);
+  for (var b = 0; b < 4; b++) {
+    var refl = u.mean[b];
+    for (var k = 0; k < 4; k++) { refl += c0[k] * u.basis[k * 4 + b] + c1[k] * u.basis[(k + 4) * 4 + b]; }
+    refl = clamp(refl, vec4f(0.001), vec4f(0.99));
+    let seen = 0.9692 * 0.394 * refl / (1 - 0.606 * refl);
+    let index = vec4f(0, 1, 2, 3) + f32(b) * 4;
+    let absorb = way * (0.01 + 0.9 * u.look.y) * exp(-index / 3.2);  // absorbance of one crossing at right angles
+    let lampIn = (1 - amb) * direct * exp(-absorb * (1 / cosIn + 1 / cosOut)) + amb * open * exp(-absorb * (1.2 + 1 / cosOut));
+    let e = seen * lampIn;
+    rgb += vec3f(dot(e, u.red[b]), dot(e, u.green[b]), dot(e, u.blue[b]));
+  }
+  var white = vec3f(0);
+  for (var b = 0; b < 4; b++) { white += vec3f(dot(u.red[b], vec4f(1)), dot(u.green[b], vec4f(1)), dot(u.blue[b], vec4f(1))); }
+  return vec4f(encode(rgb * 1.08 + gloss * white), 1);
+}`;
+
+async function start() {
+  if (!navigator.gpu) return fail('This browser has no WebGPU; this is a still picture.');
+  const adapter = await navigator.gpu.requestAdapter();
+  if (!adapter) return fail('WebGPU found no graphics adapter; this is a still picture.');
+  const device = await adapter.requestDevice();
+  device.lost.then(i => { if (i.reason !== 'destroyed') fail('The graphics device was lost: ' + i.message); });
+  device.addEventListener('uncapturederror', e => { window.problems.push(e.error.message); console.error(e.error.message); fail('The drawing failed: ' + e.error.message); });
+  const unpack = async id => {
+    const bytes = Uint8Array.from(atob($(id).textContent), c => c.charCodeAt(0));
+    return new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+  };
+  const data = await unpack('data');
+  $('data').remove();
+  const canvas = $('view'), context = canvas.getContext('webgpu'), format = navigator.gpu.getPreferredCanvasFormat();
+  context.configure({device, format, alphaMode: 'opaque'});
+  const [w, h] = meta.levels[0];
+  const texture = (f, levels = meta.levels) => device.createTexture({size: levels[0], format: f, mipLevelCount: levels.length, usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST});
+  const textures = [texture('rgba8unorm'), texture('rgba8unorm'), texture('rgba16float')];
+  let at = 0;
+  meta.levels.forEach(([lw, lh], mip) => textures.forEach((t, k) => {
+    const row = lw * (k < 2 ? 4 : 8);
+    device.queue.writeTexture({texture: t, mipLevel: mip}, data, {offset: at, bytesPerRow: row, rowsPerImage: lh}, [lw, lh]);
+    at += row * lh;
+  }));
+  const module = device.createShaderModule({code: shader});
+  const uniforms = device.createBuffer({size: 960, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST});
+  const pipeline = device.createRenderPipeline({layout: 'auto', vertex: {module, entryPoint: 'vs'}, fragment: {module, entryPoint: 'fs', targets: [{format}]},
+    primitive: {topology: 'triangle-list', cullMode: 'back'}});
+  const sampler = device.createSampler({magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear'});
+  const groupOf = textures => device.createBindGroup({layout: pipeline.getBindGroupLayout(0), entries: [{binding: 0, resource: {buffer: uniforms}},
+    ...textures.map((t, i) => ({binding: i + 1, resource: t.createView()})), {binding: 4, resource: sampler}]});
+  const finished = {group: groupOf(textures), pixel: meta.pixel};
+  let shown = finished;  // or the painting in progress
+
+  const half = [w * meta.pixel / 2, h * meta.pixel / 2];
+  const home = {yaw: 0, pitch: 0, away: 1, x: 0, y: 0};
+  const cam = {...home};
+  const value = id => parseFloat($(id).value);
+  for (const name of Object.keys(lamps)) $('lamp').add(new Option(name, name));
+  const wish = new URLSearchParams(location.hash.slice(1));  // e.g. #yaw=0.5&lamp=2&varnish=1
+  for (const [k, v] of wish) if (k in cam) cam[k] = parseFloat(v); else if (k === 'lamp') $('lamp').selectedIndex = +v; else if (k !== 'still' && $(k)) $(k).value = v;
+
+  let asked = false;
+  const ask = () => { if (!asked) { asked = true; requestAnimationFrame(() => draw()); } };
+  function draw(into) {  // into: a texture view, or nothing for the page
+    asked = false;
+    const ratio = Math.min(devicePixelRatio || 1, 2), cw = Math.max(1, Math.round(innerWidth * ratio)), ch = Math.max(1, Math.round(innerHeight * ratio));
+    if (canvas.width !== cw || canvas.height !== ch) canvas.width = cw, canvas.height = ch;
+    for (const s of document.querySelectorAll('label span')) { const i = s.parentElement.querySelector('input'); s.textContent = i.value + (i.max > 80 ? '\u00b0' : ''); }
+    const f = 1 / Math.tan(0.3), aspect = cw / ch;
+    const dist = cam.away * 1.12 * Math.max(half[1], half[0] / aspect) * f;
+    const cy = Math.cos(cam.yaw), sy = Math.sin(cam.yaw), cp = Math.cos(cam.pitch), sp = Math.sin(cam.pitch);
+    const back = [sy * cp, sp, cy * cp], right = [cy, 0, -sy], up = [-sy * sp, cp, -cy * sp];
+    const target = [cam.x, cam.y, 0], eye = target.map((t, i) => t + back[i] * dist);
+    const near = dist * 0.02, far = dist * 4 + 2, dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    const a = f / aspect, zz = far / (near - far), zw = near * far / (near - far);
+    const tx = -dot(right, eye), ty = -dot(up, eye), tz = -dot(back, eye), m = [];
+    for (let i = 0; i < 3; i++) m.push(a * right[i], f * up[i], zz * back[i], -back[i]);
+    m.push(a * tx, f * ty, zz * tz + zw, -tz);
+    const az = value('azimuth') * Math.PI / 180, el = value('elevation') * Math.PI / 180;
+    const u = new Float32Array(240);
+    u.set(m, 0); u.set([...eye, 1], 16);
+    u.set([Math.cos(el) * Math.cos(az), Math.cos(el) * Math.sin(az), Math.sin(el), value('ambient')], 20);
+    u.set([half[0], half[1], shown.pixel, value('relief')], 24);
+    u.set([value('varnish'), value('age'), +$('mode').value, 0.0015], 28);
+    u.set(meta.mean, 32);
+    meta.basis.forEach((b, k) => u.set(b, 48 + 16 * k));
+    const rgb = weights(lamps[$('lamp').value], value('adapt'));
+    for (let k = 0; k < 3; k++) u.set(rgb.map(c => c[k]), 176 + 16 * k);
+    device.queue.writeBuffer(uniforms, 0, u);
+    const encoder = device.createCommandEncoder();
+    const pass = encoder.beginRenderPass({colorAttachments: [{view: into || context.getCurrentTexture().createView(), clearValue: {r: 0.141, g: 0.137, b: 0.122, a: 1}, loadOp: 'clear', storeOp: 'store'}]});
+    pass.setPipeline(pipeline); pass.setBindGroup(0, shown.group); pass.draw(36); pass.end();
+    device.queue.submit([encoder.finish()]);
+    if (!problems.length) document.title = 'Oil painting';
+  }
+  // A picture of the view, drawn into a texture of its own and read back: does not depend on how the page is shown.
+  window.snapshot = async () => {
+    draw();
+    const cw = canvas.width, ch = canvas.height, row = Math.ceil(cw * 4 / 256) * 256;
+    const target = device.createTexture({size: [cw, ch], format, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC});
+    const buffer = device.createBuffer({size: row * ch, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ});
+    draw(target.createView());
+    const encoder = device.createCommandEncoder();
+    encoder.copyTextureToBuffer({texture: target}, {buffer, bytesPerRow: row}, [cw, ch]);
+    device.queue.submit([encoder.finish()]);
+    await buffer.mapAsync(GPUMapMode.READ);
+    const from = new Uint8Array(buffer.getMappedRange()), picture = new ImageData(cw, ch), bgr = format.startsWith('bgra');
+    for (let y = 0; y < ch; y++) for (let x = 0; x < cw; x++) {
+      const i = y * row + 4 * x, o = 4 * (y * cw + x);
+      picture.data[o] = from[i + (bgr ? 2 : 0)]; picture.data[o + 1] = from[i + 1]; picture.data[o + 2] = from[i + (bgr ? 0 : 2)]; picture.data[o + 3] = 255;
+    }
+    buffer.destroy(); target.destroy();
+    const plain = document.createElement('canvas');
+    plain.width = cw; plain.height = ch;
+    plain.getContext('2d').putImageData(picture, 0, 0);
+    return plain.toDataURL('image/png');
+  };
+  $('save').onclick = async () => { const a = document.createElement('a'); a.download = 'painting.png'; a.href = await snapshot(); a.click(); };
+  const fingers = new Map();
+  let pinch = 0;
+  canvas.addEventListener('pointerdown', e => { canvas.setPointerCapture(e.pointerId); fingers.set(e.pointerId, e); pinch = 0; });
+  for (const t of ['pointerup', 'pointercancel']) canvas.addEventListener(t, e => { fingers.delete(e.pointerId); pinch = 0; });
+  canvas.addEventListener('pointermove', e => {
+    const old = fingers.get(e.pointerId);
+    if (!old) return;
+    const dx = e.clientX - old.clientX, dy = e.clientY - old.clientY;
+    fingers.set(e.pointerId, e);
+    const scale = 2.24 * cam.away * Math.max(half[1], half[0] * innerHeight / innerWidth) / innerHeight;  // m for each CSS pixel
+    if (fingers.size === 2) {
+      const [p, q] = [...fingers.values()], d = Math.hypot(p.clientX - q.clientX, p.clientY - q.clientY);
+      if (pinch) cam.away = Math.min(3, Math.max(0.03, cam.away * pinch / d));
+      pinch = d; cam.x -= dx * scale / 2; cam.y += dy * scale / 2;
+    } else if (e.altKey) {
+      $('azimuth').value = (value('azimuth') - dx * 0.5 + 360) % 360; $('elevation').value = value('elevation') - dy * 0.3;
+    } else if (e.shiftKey || (e.buttons & 2)) {
+      cam.x -= dx * scale; cam.y += dy * scale;
+    } else {
+      cam.yaw -= dx * 0.006 * Math.min(1, cam.away + 0.2);
+      cam.pitch = Math.min(1.5, Math.max(-1.5, cam.pitch + dy * 0.006 * Math.min(1, cam.away + 0.2)));
+    }
+    ask();
+  });
+  canvas.addEventListener('wheel', e => { e.preventDefault(); cam.away = Math.min(3, Math.max(0.03, cam.away * Math.exp(e.deltaY * 0.0012))); ask(); }, {passive: false});
+  canvas.addEventListener('dblclick', () => { Object.assign(cam, home); ask(); });
+  canvas.addEventListener('contextmenu', e => e.preventDefault());
+  $('panel').addEventListener('input', ask);
+  addEventListener('resize', ask);
+  draw();
+  if ($('strokes').textContent) await timeline().catch(e => problems.push('timeline: ' + e.message));
+
+  // The timeline: the engine that painted the picture paints it again in a worker; what it changed goes into textures.
+  async function timeline() {
+    const [wasm, strokes] = await Promise.all([unpack('engine'), unpack('strokes')]);
+    const view = new DataView(strokes.buffer), int = o => view.getInt32(o, true), real = o => view.getFloat32(o, true);
+    const pixel = real(12), passes = [], list = [], tools = ['flat brush', 'filbert', 'round brush', 'soft brush', 'palette knife'];
+    let o = 40 + 2 * 16 * 16 * 4;
+    for (let i = 0; i < int(32); i++, o += 36) passes.push(new TextDecoder().decode(strokes.subarray(o + 4, o + 36)).replace(/\0.*/s, ''));
+    for (let i = 0; i < int(36); i++) {
+      list.push([passes[int(o)], (int(o + 8) & 2 ? 'clean ' : int(o + 8) & 1 ? 'two-toned ' : '') + tools[int(o + 4)], real(o + 16) * pixel]);
+      o += 164 + 4 * (Math.ceil((int(o + 12) - 1) / 6) + 1);
+    }
+    const shrink = Math.max(1, Math.ceil(int(8) / 1000));
+    const optics = [...meta.mean, ...meta.basis.flatMap(b => { const s = b.reduce((a, v) => a + v * v, 0) + 1e-12; return b.map(v => v / s); }), meta.median];
+    const worker = new Worker(URL.createObjectURL(new Blob([$('worker').textContent], {type: 'text/javascript'})));
+    const slider = $('stroke'), play = $('play');
+    let progress, at = list.length, playing = false, last = 0, exact = 0, waiting = false;
+    const label = () => {
+      const s = list[Math.min(at, list.length) - 1];
+      $('what').textContent = shown === finished ? `Finished: ${list.length} strokes` : s ? `Stroke ${at} of ${list.length}: ${s[0]}, ${s[1]}, ${s[2].toFixed(4)} m wide` : 'The bare canvas';
+      play.textContent = playing ? 'Pause' : 'Paint';
+    };
+    const go = n => {
+      if (n >= list.length && !playing) { shown = finished, at = list.length, label(), ask(); return; }
+      waiting = true, worker.postMessage({to: n});
+    };
+    const tick = now => {
+      if (!playing) return;
+      exact = Math.min(list.length, exact + Math.min(0.25, (now - last) / 1000) * $('speed').value), last = now;
+      if (!waiting && Math.floor(exact) > at) slider.value = Math.floor(exact), go(Math.floor(exact));
+      requestAnimationFrame(tick);
+    };
+    await new Promise((ready, no) => {
+      worker.onerror = e => no(new Error(e.message));
+      worker.onmessage = ({data: m}) => {
+        if (m.problem) { problems.push('timeline: ' + m.problem), $('time').style.display = 'none', shown = finished, ask(); no(new Error(m.problem)); return; }
+        if (m.ready) {
+          const t = [0, 1, 2].map(() => texture('rgba16float', m.sizes));
+          progress = {group: groupOf(t), textures: t, pixel: pixel * shrink};
+          ready(); return;
+        }
+        let from = 0;
+        for (let l = 0; 4 * l < m.rects.length; l++) {
+          const [x, y, rw, rh] = m.rects.slice(4 * l, 4 * l + 4);
+          for (const t of progress.textures) {
+            device.queue.writeTexture({texture: t, mipLevel: l, origin: [x, y]}, m.data, {offset: from, bytesPerRow: rw * 8, rowsPerImage: rh}, [rw, rh]);
+            from += rw * rh * 8;
+          }
+        }
+        at = m.at, waiting = m.at < m.target;
+        if (playing) exact = Math.max(exact, at);
+        const over = m.finished && playing;
+        if (over) playing = false;
+        shown = over || (!playing && +slider.value >= list.length) ? finished : progress;
+        label(), ask();
+      };
+      worker.postMessage({open: {wasm, strokes, shrink, optics}}, [wasm.buffer]);
+    });
+    slider.max = list.length, slider.value = list.length;
+    slider.oninput = () => { playing = false, label(), go(+slider.value); };
+    play.onclick = () => {
+      playing = !playing;
+      if (playing) {
+        if (+slider.value >= list.length) slider.value = 0, go(0), at = 0;
+        exact = +slider.value, last = performance.now(), requestAnimationFrame(tick);
+      }
+      label();
+    };
+    $('time').style.display = 'flex', label();
+    window.timeline = {strokes: list.length, state: () => ({at, waiting, playing, finished: shown === finished}), seek: n => { slider.value = n, slider.oninput(); }, play: () => play.click()};
+    if (wish.has('stroke')) window.timeline.seek(+wish.get('stroke'));
+  }
+}
+start().catch(e => fail('The viewer could not start: ' + e.message));
+</script></body></html>

@@ -1,0 +1,732 @@
+#include "painter.h"
+
+#include <omp.h>
+
+#include <cmath>
+#include <cstdio>
+
+#include "rng.h"
+
+namespace {
+constexpr float kPi = 3.14159265f;
+inline float smooth(float a, float b, float x) {
+  x = std::clamp((x - a) / (b - a), 0.f, 1.f);
+  return x * x * (3 - 2 * x);
+}
+}  // namespace
+
+Scene lookAt(const ColorImage& photo, const ColorImage& masks, const PaintSet& paints, float depth, const Style& style) {
+  const int w = photo.w, h = photo.h;
+  ColorImage linear(w, h);
+  for (size_t i = 0; i < photo.d.size(); ++i)
+    linear.d[i] = {srgbDecode(photo.d[i].x), srgbDecode(photo.d[i].y), srgbDecode(photo.d[i].z)};
+  Scene s{ColorImage(w, h), Plane(w, h), Plane(w, h), Image<uint8_t>(w, h), 1};
+  for (size_t i = 0; i < photo.d.size(); ++i) s.importance.d[i] = masks.d[i].x, s.subject.d[i] = masks.d[i].y;
+  for (size_t i = 0; i < photo.d.size(); ++i) {
+    s.order.d[i] = uint8_t(std::lround(masks.d[i].z * 255));
+    s.layers = std::max(s.layers, s.order.d[i] + 1);
+  }
+  // Distance: the background loses detail, by blur weighted so that the sitter does not bleed into it.
+  const float sigma = (0.004f + 0.022f * style.abstraction) * std::min(w, h) * depth;
+  ColorImage far(w, h);
+  Plane weight(w, h);
+  for (size_t i = 0; i < linear.d.size(); ++i) weight.d[i] = 1.001f - s.subject.d[i], far.d[i] = linear.d[i] * weight.d[i];
+  far = blur(far, sigma), weight = blur(weight, sigma);
+  // The range that paint can reach in even light.
+  auto lightness = [&](const char* name) {
+    const int i = paints.find(name);
+    if (i < 0) return -1.f;
+    Mixture m{};
+    m[i] = 1e-3f;
+    const Spectrum grey = flatSpectrum(0.5f);
+    return oklab(filmColor(paints, m.v, grey.v, colorWeights())).x;
+  };
+  float dark = lightness("Carbon Black"), white = lightness("Titanium White");
+  if (dark < 0) dark = lightness("Burnt Umber");
+  if (dark < 0) dark = 0.3f;
+  if (white < 0) white = 0.93f;
+  std::vector<float> l;
+  for (size_t i = 0; i < linear.d.size(); i += 7) l.push_back(oklab(linear.d[i]).x);
+  std::sort(l.begin(), l.end());
+  const float lo = std::min(l[l.size() / 200], 0.35f), hi = std::max(l[l.size() - 1 - l.size() / 500], 0.75f);
+#pragma omp parallel for
+  for (int y = 0; y < h; ++y)
+    for (int x = 0; x < w; ++x) {
+      const float bg = 1 - s.subject.at(x, y), k = 1 / (weight.at(x, y) + 1e-6f);
+      const float use = bg * std::min(1.f, 4 * depth);
+      Color c = oklab(linear.at(x, y) * (1 - use) + far.at(x, y) * (k * use));
+      c.x = dark + 0.02f + (white - 0.01f - dark - 0.02f) * std::clamp((c.x - lo) / (hi - lo), -0.02f, 1.02f);
+      // Aerial perspective and a lit centre: the background is quieter, cooler, and falls off to the corners.
+      const float dx = (x - 0.5f * w) / w, dy = (y - 0.42f * h) / h, r2 = dx * dx + dy * dy;
+      const float mid = 0.55f;
+      c.x += bg * depth * (0.12f * (mid - c.x) - 0.05f);
+      c.y *= 1 - 0.25f * bg * depth, c.z *= 1 - 0.25f * bg * depth;
+      c.z -= 0.006f * bg * depth;
+      c.x -= depth * 0.10f * smooth(0.10f, 0.55f, r2) * (0.4f + 0.6f * bg);
+      // Warm lights and cooler shadows on the sitter, in proportion to how light the place is.
+      c.z += (1 - bg) * depth * 0.012f * (c.x - 0.55f) * 2;
+      c.z -= style.cool * 0.012f * (1 - 0.5f * bg), c.y -= style.cool * 0.004f;
+      // The style. Lightness carries the likeness; colour may go its own way.
+      c.x = mid + (c.x - mid) * style.contrast;
+      if (style.darkness > 0) {  // the light falls on what matters; the rest sinks towards the brown of the ground
+        const float lit = smooth(0.25f, 0.6f, s.importance.at(x, y));
+        const float sink = style.darkness * (bg * 0.85f + (1 - bg) * (0.55f * (1 - lit) + 0.15f * (1 - smooth(0.4f, 0.65f, c.x))));
+        c.x -= sink * (c.x - dark);
+        c.y += bg * style.darkness * (0.012f - 0.7f * c.y), c.z += bg * style.darkness * (0.025f - 0.7f * c.z);
+      }
+      if (style.wild > 0) {  // the hue turns with the light: violet-blue shadows, green and red halftones, yellow lights
+        const float t = std::clamp((c.x - dark) / (white - dark), 0.f, 1.f);
+        const float hue = -1.6f + 3.1f * smooth(0.05f, 0.95f, t) + 1.1f * std::sin(9.f * t + 2.f * bg);
+        const float strength = 0.13f * (0.35f + std::sin(kPi * std::clamp(t, 0.08f, 0.92f)));
+        c.y += style.wild * (strength * std::cos(hue) - 0.5f * c.y), c.z += style.wild * (strength * std::sin(hue) - 0.5f * c.z);
+      }
+      c.y *= style.chroma, c.z *= style.chroma;
+      c.x = std::clamp(c.x, dark, white);
+      s.target.at(x, y) = c;
+    }
+  return s;
+}
+
+Painter::Painter(Canvas& c, const Scene& s, const Mixer& m, const Style& style, uint64_t seed)
+    : canvas_(c), scene_(s), mixer_(m), style_(style), seed_(seed), seen_(c.w, c.h) {
+  refreshSeen();
+}
+
+Color Painter::seenAt(int x, int y) const {
+  const Canvas& c = canvas_;
+  const size_t q = c.index(x, y);
+  Color o = c.colorAt(q);
+  if (lamp > 0 && x > 0 && y > 0 && x + 1 < c.w && y + 1 < c.h) {
+    // The lamp is at the upper left. Lightness goes with the cube root of the light, hence the third.
+    auto z = [&](size_t p) { return c.relief[p] + c.film[p]; };
+    const float slope = 0.5f * ((z(q + 1) - z(q - 1)) + (z(q + c.w) - z(q - c.w))) / c.pixel;
+    o.x *= 1 + lamp * std::clamp(0.35f * slope, -0.4f, 0.3f) / 3;
+  }
+  return o;
+}
+void Painter::refreshSeen() {
+#pragma omp parallel for
+  for (int y = 0; y < seen_.h; ++y)
+    for (int x = 0; x < seen_.w; ++x) seen_.at(x, y) = seenAt(x, y);
+}
+
+float Painter::error() const {
+  double sum = 0, weight = 0;
+#pragma omp parallel for reduction(+ : sum, weight)
+  for (size_t q = 0; q < seen_.d.size(); ++q) {
+    const float e = norm(seen_.d[q] - scene_.target.d[q]), w = 0.1f + scene_.importance.d[q];
+    sum += double(w) * e * e * e, weight += w;
+  }
+  return float(std::cbrt(sum / weight));
+}
+
+std::vector<Pass> Painter::layers(const std::string& knife) const {
+  const float side = std::min(canvas_.w, canvas_.h) * canvas_.pixel;  // m; brushes go with the format
+  const uint32_t umbers = mixer_.only({"Burnt Umber", "Raw Umber", "Yellow Ochre", "Titanium White", "Carbon Black"});
+  std::vector<Pass> p;
+  // Fresh paint can be smoothed with a clean knife or a soft brush, until its coat sets.
+  auto smoothing = [](const std::string& name, Tool tool, float width, int layer, bool under, float much, float share) {
+    return Pass{.name = name, .tool = tool, .width = width, .length = 4, .thickness = 2e-5f, .kind = Pass::smooth, .background = much, .sitter = much,
+                .layer = layer, .under = under, .share = share};
+  };
+  auto add = [&](Pass q) {
+    if (q.width < style_.finest) return;
+    if (q.kind == Pass::glaze && !style_.glaze) return;
+    if (q.width < 0.03f && q.width > 0.0058f) q.width *= style_.brush;
+    if (q.kind == Pass::opaque || q.kind == Pass::light) q.thickness *= style_.body, q.length *= style_.length;
+    if (style_.dots && q.kind == Pass::light) q.width *= 0.55f, q.length = 0.8f, q.share *= 1.5f;
+    q.width *= side;
+    if (q.width < 2.2f * canvas_.pixel) return;  // finer than the grid can show
+    p.push_back(q);
+  };
+  // How the work divides between the things of the picture: by area and importance; the background gets little.
+  std::vector<float> part(scene_.layers, 0.f);
+  double all = 0;
+  for (size_t q = 0; q < scene_.order.d.size(); ++q) {
+    const float v = (0.15f + scene_.importance.d[q]) * (0.4f + 0.6f * scene_.subject.d[q]);
+    part[scene_.order.d[q]] += v, all += v;
+  }
+  for (float& f : part) f /= float(all);
+
+  // The composition in thin brown lines, then dead colouring: the values alone, in umber, black and white, thin and lean.
+  add({.name = "underdrawing", .tool = Tool::round, .width = 0.0065f, .length = 40, .thickness = 2.2e-5f, .medium = 0.25f,
+       .pigments = mixer_.only({"Burnt Umber", "Raw Umber"}), .kind = Pass::draw, .background = 0.4f, .share = 2.5f});
+  add({.name = "dead colour, broad", .tool = Tool::flat, .width = 0.060f, .thickness = 4e-5f, .medium = 0.10f, .threshold = 0.05f,
+       .pigments = umbers, .kind = Pass::value, .share = 3.5f});
+  add({.name = "dead colour, drawing", .tool = Tool::filbert, .width = 0.022f, .length = 7, .thickness = 3.5e-5f, .medium = 0.12f,
+       .threshold = 0.05f, .finish = 0.15f, .pigments = umbers, .kind = Pass::value, .background = 0.3f, .share = 2.5f});
+  // Body colour from far to near, each thing from large tools to smaller ones. What is far runs on under what is nearer
+  // and not yet there; what is nearer makes the edge, on top.
+  for (int k = 0; k < scene_.layers; ++k) {
+    const std::string thing = " " + std::to_string(k);
+    const bool far = k == 0 && scene_.layers > 1;
+    const float free = far ? 1 + 0.9f * style_.abstraction : 1.f, f = part[k];
+    // Nothing corrects the background later: its first coat must cover it.
+    add({.name = "masses" + thing, .tool = Tool::flat, .width = 0.062f * free, .length = 5, .thickness = 8e-5f, .medium = 0.15f,
+         .threshold = 0.035f, .rounds = far ? 4 : 2, .layer = k, .under = true, .wet = true, .coat = far, .share = (far ? 18 : 6) * f});
+    add(smoothing("smoothing" + thing, far && knife != "none" ? Tool::knife : Tool::soft, (far ? 0.036f : 0.028f) * free, k, true, 0.5f, 3 * f));
+    if (knife == "all" || (knife == "background" && far))
+      add({.name = "palette knife" + thing, .tool = Tool::knife, .width = 0.045f * free, .length = 2.6f, .thickness = 1.5e-4f, .medium = 0.15f,
+           .threshold = 0.012f, .rounds = 2, .layer = k, .under = true, .share = 14 * f});
+    if (!far || knife == "none")
+      add({.name = "filberts" + thing, .tool = Tool::filbert, .width = 0.034f * free, .thickness = 9e-5f, .medium = 0.16f, .threshold = 0.032f,
+           .rounds = 2, .layer = k, .under = true, .share = 9 * f});
+    if (far)  // the background is finished before anything stands in front of it
+      add({.name = "planes" + thing, .tool = Tool::filbert, .width = 0.03f, .thickness = 7e-5f, .medium = 0.20f, .threshold = 0.028f,
+           .rounds = 2, .background = 0.6f, .layer = k, .under = true, .share = 12 * f});
+  }
+  // Modelling: the planes of the form, still from far to near; thicker and sharper in what is near.
+  for (int k = scene_.layers > 1; k < scene_.layers; ++k) {
+    const std::string thing = " " + std::to_string(k);
+    const float f = part[k];
+    add({.name = "planes" + thing, .tool = Tool::filbert, .width = 0.022f, .thickness = 7e-5f, .medium = 0.20f, .threshold = 0.028f,
+         .rounds = 2, .background = 0.35f, .layer = k, .share = 12 * f});
+    add({.name = "turns of the form" + thing, .tool = Tool::filbert, .width = 0.013f, .length = 7, .thickness = 6e-5f, .medium = 0.22f,
+         .threshold = 0.025f, .finish = 0.2f, .rounds = 2, .background = 0, .layer = k, .wet = true, .share = 18 * f});
+    add(smoothing("smoothing, form" + thing, Tool::soft, 0.014f, k, false, std::min(1.f, 0.6f * style_.skinSmooth), 3 * f));
+  }
+  // Soft passages are painted too, with a soft brush and thin paint: what lies there is never rubbed or blended once it has set.
+  add({.name = "soft passages", .tool = Tool::soft, .width = 0.013f, .length = 5, .thickness = 3e-5f, .medium = 0.30f, .threshold = 0.018f, .finish = 0.3f,
+       .rounds = 2, .background = 0, .sitter = 0.9f, .share = 5 * style_.skinSmooth});
+  // Drawing with the brush: features, hair, cloth. Smaller and smaller as the work gets near to being ready.
+  add({.name = "drawing, small filbert", .tool = Tool::filbert, .width = 0.0080f, .length = 8, .thickness = 4.5e-5f, .medium = 0.25f, .threshold = 0.024f,
+       .finish = 0.25f, .rounds = 3, .background = 0, .share = 18});
+  add({.name = "drawing, round", .tool = Tool::round, .width = 0.0048f, .length = 10, .thickness = 4e-5f, .medium = 0.28f, .threshold = 0.022f,
+       .finish = 0.33f, .rounds = 3, .background = 0, .share = 14});
+  add({.name = "drawing, fine round", .tool = Tool::round, .width = 0.0030f, .length = 12, .thickness = 3.5e-5f, .medium = 0.30f, .threshold = 0.022f,
+       .finish = 0.45f, .rounds = 3, .background = 0, .share = 12});
+  // Glazes: transparent colour in much oil over the dry paint deepens shadows and warms the flesh.
+  add({.name = "glazes", .tool = Tool::soft, .width = 0.030f, .length = 5, .thickness = 1.6e-5f, .medium = 0.60f, .threshold = 0.016f, .rounds = 2,
+       .pigments = mixer_.transparentPigments(), .kind = Pass::glaze, .background = 0, .share = 2});
+  // Last: accents over the glaze, then the lights, thick, on top of everything and left alone.
+  add({.name = "accents", .tool = Tool::round, .width = 0.0030f, .length = 10, .thickness = 3e-5f, .medium = 0.33f, .threshold = 0.024f, .finish = 0.45f,
+       .rounds = 3, .background = 0, .share = 5});
+  add({.name = "accents, rigger", .tool = Tool::round, .width = 0.0019f, .length = 14, .thickness = 2.8e-5f, .medium = 0.35f, .threshold = 0.022f,
+       .finish = 0.55f, .rounds = 3, .background = 0, .share = 6});
+  add({.name = "lights", .tool = Tool::round, .width = 0.0055f, .length = 4, .thickness = 1.8e-4f, .medium = 0.30f, .threshold = 0.014f, .finish = 0.2f,
+       .kind = Pass::light, .background = 0, .share = 2});
+  return p;
+}
+
+// The goal at the scale of a brush. For one thing of the picture its colours are spread within itself only: no halo from
+// its neighbours, and a continuation under what will lie over it.
+ColorImage Painter::goalFor(const Pass& pass, float width) const {
+  const float sigma = pass.kind == Pass::glaze ? 1.f : 0.22f * width;
+  if (pass.layer < 0) return blur(target_, sigma);
+  // Colours of a thing are taken from its inside: at its very edge the photograph is mixed with its neighbour.
+  Plane inside(canvas_.w, canvas_.h);
+  for (size_t q = 0; q < inside.d.size(); ++q) inside.d[q] = scene_.order.d[q] == pass.layer;
+  if (pass.under) inside = blur(inside, std::max(1.f, 0.004f * std::min(canvas_.w, canvas_.h)));
+  auto spread = [&](float s) {
+    ColorImage sum(canvas_.w, canvas_.h);
+    Plane weight(canvas_.w, canvas_.h);
+    for (size_t q = 0; q < sum.d.size(); ++q)
+      if (scene_.order.d[q] == pass.layer && inside.d[q] > 0.97f) weight.d[q] = 1, sum.d[q] = target_.d[q];
+    sum = blur(sum, s), weight = blur(weight, s);
+    for (size_t q = 0; q < sum.d.size(); ++q) sum.d[q] = weight.d[q] > 1e-3f ? sum.d[q] * (1 / weight.d[q]) : Color{-1, 0, 0};
+    return sum;
+  };
+  ColorImage near = spread(sigma), wide = spread(std::max(2 * width, 3 * sigma));
+  for (size_t q = 0; q < near.d.size(); ++q) {
+    if (scene_.order.d[q] < pass.layer || (!pass.under && scene_.order.d[q] != pass.layer)) near.d[q] = target_.d[q];
+    else if (near.d[q].x < 0) near.d[q] = wide.d[q].x >= 0 ? wide.d[q] : target_.d[q];
+  }
+  return near;
+}
+
+// Before any colour: how far each thing reaches, with its continuation under what will stand before it. Fixed from then on.
+void Painter::measure() {
+  area_.assign(scene_.layers, Image<uint8_t>(canvas_.w, canvas_.h, hidden));
+  for (int k = 0; k < scene_.layers; ++k) {
+    Plane reach(canvas_.w, canvas_.h);
+    for (size_t q = 0; q < reach.d.size(); ++q) reach.d[q] = scene_.order.d[q] == k;
+    // 0.16 of a blurred straight edge lies one sigma outside it.
+    reach = blur(reach, (k == 0 ? 0.05f : 0.015f) * std::min(canvas_.w, canvas_.h));
+    size_t own = 0, all = 0;
+    for (size_t q = 0; q < reach.d.size(); ++q) {
+      const int o = scene_.order.d[q];
+      area_[k].d[q] = o == k ? work : o < k ? finished : reach.d[q] > 0.16f ? work : hidden;
+      own += o == k, all += area_[k].d[q] == work;
+    }
+    std::printf("thing %d: %.1f %% of the picture, painted on %.1f %%\n", k, 100. * own / reach.d.size(), 100. * all / reach.d.size());
+  }
+}
+
+void Painter::layOut(const Pass& pass, float width) {
+  const size_t n = scene_.order.d.size();
+  const bool body = pass.kind != Pass::value && pass.kind != Pass::draw;  // the drawing and the dead colour are for all
+  if (target_.d.empty()) target_ = scene_.target, measure();
+  if (body && scene_.layers > 1 && pass.layer != 0 && !backgroundDone_) {
+    backgroundDone_ = true;
+    for (size_t q = 0; q < n; ++q)
+      if (scene_.order.d[q] == 0) target_.d[q] = seen_.d[q];
+  }
+  goal_ = goalFor(pass, width);
+  if (pass.kind == Pass::value)
+    for (Color& c : goal_.d) c = {0.20f + 0.72f * c.x, 0.012f, 0.040f};  // warm monochrome, lights kept high for the colour to come
+  zone_ = Image<uint8_t>(canvas_.w, canvas_.h, work);
+  wish_ = pass.kind == Pass::value ? goal_ : target_;
+  if (!body) return;
+  if (pass.layer < 0) {
+    for (size_t q = 0; q < n; ++q)
+      if (backgroundDone_ && scene_.order.d[q] == 0) zone_.d[q] = finished;
+    return;
+  }
+  if (pass.under) zone_ = area_[pass.layer];
+  for (size_t q = 0; q < n; ++q) {
+    const int o = scene_.order.d[q];
+    if (!pass.under) zone_.d[q] = o == pass.layer ? work : finished;
+    if (pass.under && zone_.d[q] == work && (o != pass.layer || pass.layer == 0)) wish_.d[q] = goal_.d[q];
+  }
+}
+
+void Painter::tone(const std::vector<std::pair<std::string, float>>& recipe, float thickness, float medium) {
+  // Imprimatura: a thin, uneven, transparent colour rubbed over the whole ground, against its glare.
+  Mixture m{};
+  float sum = 0;
+  for (const auto& r : recipe)
+    if (canvas_.paints.find(r.first) >= 0) m[canvas_.paints.find(r.first)] += r.second, sum += r.second;
+  if (sum <= 0) return;
+  for (int c = 0; c < kMedium; ++c) m[c] *= (1 - medium) / sum;
+  m[kMedium] = medium;
+  Rng rng(seed_ ^ 0x70e);
+  Undo undo;
+  const float width = 0.11f * std::min(canvas_.w, canvas_.h);
+  for (int layer = 0; layer < 2; ++layer)
+    for (float y = -0.3f * width; y < canvas_.h * 1.25f; y += 0.55f * width) {
+      Stroke s;
+      s.tool = Tool::soft;
+      s.width = width, s.thickness = 0.5f * thickness, s.recipe = m, s.seed = rng.next(), s.reach = 1.5f * canvas_.w;
+      const float slope = (layer ? -0.25f : 0.2f) + 0.1f * rng.uniform();
+      const float y0 = y - (layer ? 0 : 0.2f * canvas_.w);
+      s.path = smoothPath({{-0.1f * canvas_.w, y0}, {0.5f * canvas_.w, y0 + 0.5f * slope * canvas_.w + 0.2f * width * rng.uniform()},
+                           {1.1f * canvas_.w, y0 + 1.1f * slope * canvas_.w}}, 0.5f);
+      undo.begin(canvas_.wet.size());
+      apply(canvas_, s, undo);
+      records.push_back({0, s});
+    }
+  canvas_.settle(12);
+  canvas_.dry();
+  for (float& o : canvas_.oil) o = 0.2f;  // it was solvent more than oil: the ground stays lean
+  refreshSeen();
+  if (watch) watch("toned ground", records.size());
+}
+
+float Painter::promise(const Pass& pass, int cx, int cy, int cell) const {
+  const int w = canvas_.w, h = canvas_.h, step = std::max(1, cell / 4);
+  double sum = 0;
+  int n = 0;
+  for (int y = std::max(0, cy); y < std::min(h, cy + cell); y += step)
+    for (int x = std::max(0, cx); x < std::min(w, cx + cell); x += step) {
+      if (zone_.at(x, y) != work) {
+        ++n;
+        continue;
+      }
+      const float i = scene_.importance.at(x, y);
+      float e = norm(goal_.at(x, y) - seen_.at(x, y));
+      if (pass.coat) e = bare(pass, x, y);
+      if (pass.kind == Pass::smooth) e = canvas_.film[canvas_.index(x, y)] > 1e-6f ? 0.05f : 0;
+      if (pass.kind == Pass::draw) e = norm(goal_.clamped(x + step, y) - goal_.clamped(x - step, y)) + norm(goal_.clamped(x, y + step) - goal_.clamped(x, y - step));
+      sum += double(e) * e * e * (0.25f + 1.5f * i), ++n;
+    }
+  return n ? float(sum / n) : 0;
+}
+
+Painter::Plan Painter::plan(const Pass& pass, int passIndex, int cx, int cy, int cell, uint64_t seed) const {
+  Plan p;
+  Rng rng(seed);
+  const int w = canvas_.w, h = canvas_.h;
+  const float width0 = pass.width / canvas_.pixel;
+  // Where in this cell does the painting differ most from the goal, at the scale of the brush?
+  const int probe = std::max(1, int(width0 * 0.25f));
+  float worst = -1, mean = 0;
+  int bx = 0, by = 0, count = 0;
+  for (int y = cy; y < std::min(h, cy + cell); y += probe)
+    for (int x = cx; x < std::min(w, cx + cell); x += probe) {
+      const int jx = std::clamp(x + int(rng.next() % probe), 0, w - 1), jy = std::clamp(y + int(rng.next() % probe), 0, h - 1);
+      if (zone_.at(jx, jy) != work) continue;
+      const Color d = goal_.at(jx, jy) - seen_.at(jx, jy);
+      const float e = pass.kind == Pass::smooth ? (canvas_.film[canvas_.index(jx, jy)] > 1e-6f) * (0.05f + 0.05f * rng.unit()) : pass.coat ? bare(pass, jx, jy) * (0.5f + rng.unit()) : norm(d);
+      mean += e * e * e, ++count;
+      if (e > worst) worst = e, bx = jx, by = jy;
+    }
+  if (!count) return p;
+  mean = std::cbrt(mean / count);
+  // The part of the background that runs under the sitter is still background.
+  const bool behind = pass.layer == 0 && scene_.layers > 1;
+  const float importance = behind ? 0.06f : scene_.importance.at(bx, by), subject = behind ? 0.f : scene_.subject.at(bx, by);
+  if (importance < pass.finish * (1 - 0.5f * style_.freedom)) return p;
+  if (rng.unit() > pass.background + (pass.sitter - pass.background) * subject) return p;
+  if (pass.kind != Pass::draw && mean < pass.threshold / (0.45f + 0.9f * importance)) return p;
+  const Color want0 = goal_.at(bx, by);
+  if (pass.kind == Pass::light) {  // only the lights that stand out from their neighbourhood
+    float around = 0;
+    for (int i = 0; i < 8; ++i) {
+      const float r = 4 * width0, a = i * kPi / 4;
+      around += goal_.clamped(int(bx + r * std::cos(a)), int(by + r * std::sin(a))).x / 8;
+    }
+    if (want0.x < 0.70f || want0.x < around + 0.07f) return p;
+  }
+  if (pass.kind == Pass::draw) {  // start on a contour: the steepest place of the cell
+    float steep = 0;
+    for (int y = cy; y < std::min(h, cy + cell); y += probe)
+      for (int x = cx; x < std::min(w, cx + cell); x += probe) {
+        const float g = norm(goal_.clamped(x + 2, y) - goal_.clamped(x - 2, y)) + norm(goal_.clamped(x, y + 2) - goal_.clamped(x, y - 2));
+        if (g > steep) steep = g, bx = x, by = y;
+      }
+    if (steep * width0 < 0.10f) return p;
+  }
+  // The path follows the form (along edges), until the colour is no longer right.
+  const Color want = goal_.at(bx, by);
+  const float step = std::max(1.5f, 0.45f * width0);
+  const float slant = 0.10f * rng.gaussian();
+  std::vector<Point> path[2];
+  const float most = pass.length * width0 * (0.6f + 0.4f * rng.unit()) * (1.2f - 0.5f * importance);
+  for (int way = 0; way < 2; ++way) {
+    float x = bx, y = by, dx = 0, dy = 0;
+    for (float gone = 0; gone < 0.5f * most; gone += step) {
+      const int ix = std::clamp(int(x), 0, w - 1), iy = std::clamp(int(y), 0, h - 1);
+      const float a = angle_.at(ix, iy) + slant;
+      float ux = std::cos(a), uy = std::sin(a);
+      if (gone == 0 ? way == 1 : ux * dx + uy * dy < 0) ux = -ux, uy = -uy;
+      if (gone > 0) {  // the hand has inertia
+        ux = 0.55f * dx + 0.45f * ux, uy = 0.55f * dy + 0.45f * uy;
+        const float n = std::hypot(ux, uy) + 1e-9f;
+        ux /= n, uy /= n;
+      }
+      dx = ux, dy = uy, x += ux * step, y += uy * step;
+      if (x < -width0 || y < -width0 || x > w + width0 || y > h + width0) break;
+      // Not out over what is finished: neither the middle of the brush nor its sides.
+      const float sx = -dy * 0.4f * width0, sy = dx * 0.4f * width0;
+      if (zone_.clamped(int(x), int(y)) == finished || zone_.clamped(int(x + sx), int(y + sy)) == finished ||
+          zone_.clamped(int(x - sx), int(y - sy)) == finished)
+        break;
+      const Color g = goal_.clamped(int(x), int(y));
+      if (pass.kind == Pass::draw) {
+        const int ax = int(x), ay = int(y);
+        const float g2 = norm(goal_.clamped(ax + 2, ay) - goal_.clamped(ax - 2, ay)) + norm(goal_.clamped(ax, ay + 2) - goal_.clamped(ax, ay - 2));
+        if (g2 * width0 < 0.05f) break;
+      } else if (norm(g - want) > std::max(0.022f, 0.8f * norm(g - seen_.clamped(int(x), int(y))))) break;
+      path[way].push_back({x, y});
+    }
+  }
+  std::vector<Point> control(path[1].rbegin(), path[1].rend());
+  control.push_back({float(bx), float(by)});
+  control.insert(control.end(), path[0].begin(), path[0].end());
+  if (control.size() < 3) {  // a dab
+    const float a = angle_.at(bx, by) + slant, l = 0.6f * width0;
+    control = {{bx - l * std::cos(a), by - l * std::sin(a)}, {float(bx), float(by)}, {bx + l * std::cos(a), by + l * std::sin(a)}};
+  }
+  if (rng.next() & 1) std::reverse(control.begin(), control.end());
+  // The colour for the whole stroke, and a little more than that against what is already there.
+  Color sum{0, 0, 0}, under{0, 0, 0};
+  float oil = 0;
+  Spectrum backing = flatSpectrum(0);
+  for (const Point& c : control) {
+    const int ix = std::clamp(int(c.x), 0, w - 1), iy = std::clamp(int(c.y), 0, h - 1);
+    sum = sum + goal_.at(ix, iy), under = under + seen_.at(ix, iy);
+    oil = std::max(oil, canvas_.oil[canvas_.index(ix, iy)]);
+    const Spectrum& b = canvas_.base[canvas_.index(ix, iy)];
+    for (int i = 0; i < kBands; ++i) backing[i] += b[i] / control.size();
+  }
+  sum = sum * (1.f / control.size()), under = under * (1.f / control.size());
+  Color target = sum;
+  if (pass.kind == Pass::opaque)
+    target = target + Color{0.6f * rng.gaussian(), rng.gaussian(), rng.gaussian()} * ((style_.broken + 0.012f * style_.abstraction * (1 - subject)) * (1.1f - 0.7f * importance));
+  if (pass.kind == Pass::opaque || pass.kind == Pass::light) target = target + (target - under) * 0.12f;
+  if (pass.kind == Pass::light) target.x += 0.02f;
+
+  Stroke s;
+  s.tool = pass.tool;
+  s.width = width0 * (0.8f + 0.4f * rng.unit());
+  // Thin in the shadows, thick in the lights.
+  const float body = pass.kind == Pass::glaze || pass.kind == Pass::value || pass.kind == Pass::draw
+                         ? 1.f
+                         : 1 - 0.8f * style_.relief + 1.7f * style_.relief * smooth(0.35f, 0.85f, sum.x);
+  // Skin is finished smoother than cloth and background.
+  s.thickness = pass.thickness * body * (pass.kind == Pass::opaque ? 1.15f - 0.6f * importance * style_.skinSmooth : 1.f);
+  s.path = smoothPath(control, 0.5f);
+  s.reach = std::max(1.3f * 0.5f * s.path.size(), 2.f * s.width);
+  // Fat over lean: at least as much oil as in the dry paint below (oil richness is medium / 0.6). Added to the pile's.
+  s.clean = pass.kind == Pass::smooth;
+  if (!s.clean) s.recipe[kMedium] = std::max(0.f, std::min(0.42f, 0.6f * oil) - pass.medium);
+  s.seed = rng.next();
+  if (pass.kind == Pass::draw) target = {0.32f, 0.02f, 0.03f};
+  p.stroke[0] = s;
+  p.candidates = 1;
+  // Freedom from the points of the photograph: by style, and where the goal is texture and not a feature.
+  const float textured = pass.kind == Pass::value ? 0 : smooth(0.008f, 0.03f, texture_.at(bx, by)) * smooth(0.95f, 0.55f, importance);
+  p.taste.texture = std::clamp(style_.freedom * (1.15f - 0.8f * importance) + 0.75f * textured + 0.5f * style_.abstraction * (1 - subject), 0.f, 0.95f);
+  p.taste.fine = smooth(0.035f, 0.006f, pass.width / (std::min(w, h) * canvas_.pixel));
+  p.taste.colour = pass.kind == Pass::value ? 0.f : 1 - 0.6f * style_.freedom;
+  if (pass.kind != Pass::draw && !s.clean) {
+    // Other ways to make the same stroke: a smaller touch; another body; more oil; a brush loaded with two tones.
+    Stroke narrow = s;
+    narrow.width = std::max(2.f, 0.6f * s.width), narrow.seed = rng.next();
+    const size_t cut = s.path.size() / 5;
+    narrow.path.assign(s.path.begin() + cut, s.path.end() - cut);
+    if (narrow.path.size() < 4) narrow.path = s.path;
+    p.stroke[p.candidates++] = narrow;
+    Stroke other = s;
+    other.thickness *= pass.kind == Pass::glaze ? 0.5f : 1.5f, other.seed = rng.next();
+    p.stroke[p.candidates++] = other;
+    if (pass.kind == Pass::opaque && s.tool != Tool::knife) {
+      Stroke oily = s;
+      oily.seed = rng.next();
+      oily.recipe[kMedium] += 0.18f;
+      p.stroke[p.candidates++] = oily;
+      if (textured > 0.25f && s.width >= 5) {
+        // Dark and light of the texture under the brush, from samples across the path.
+        std::vector<Color> sample;
+        for (size_t i = 0; i < s.path.size(); i += std::max<size_t>(1, s.path.size() / 24))
+          for (int k = 0; k < 6; ++k)
+            sample.push_back(wish_.clamped(int(s.path[i].x + 0.45f * s.width * rng.uniform()), int(s.path[i].y + 0.45f * s.width * rng.uniform())));
+        std::sort(sample.begin(), sample.end(), [](const Color& a, const Color& b) { return a.x < b.x; });
+        Color low{0, 0, 0}, high{0, 0, 0};
+        const size_t third = std::max<size_t>(1, sample.size() / 3);
+        for (size_t i = 0; i < third; ++i) low = low + sample[i], high = high + sample[sample.size() - 1 - i];
+        Stroke streaks = s;
+        streaks.streaked = true, streaks.seed = rng.next();
+        p.stroke[p.candidates++] = streaks;
+        p.request.target = high * (1.f / third), p.secondRequest.target = low * (1.f / third);
+        p.second = 1;
+      }
+    }
+  }
+  const float reach = 0.6f * s.width + 5;
+  float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+  for (const Point& c : s.path) x0 = std::min(x0, c.x), y0 = std::min(y0, c.y), x1 = std::max(x1, c.x), y1 = std::max(y1, c.y);
+  p.x0 = int(x0 - reach), p.y0 = int(y0 - reach), p.x1 = int(x1 + reach), p.y1 = int(y1 + reach);
+  // Piles on the palette: colours closer than about one just noticeable difference share a pile.
+  if (!s.clean) {
+    const float grid = pass.kind == Pass::glaze ? 0.02f : 0.011f;
+    auto pile = [&](Color c, Request& r) {
+      const int ql = int(std::lround(c.x / grid)), qa = int(std::lround(c.y / grid)), qb = int(std::lround(c.z / grid));
+      r.target = {ql * grid, qa * grid, qb * grid};
+      r.medium = pass.medium;
+      r.allowed = pass.pigments ? pass.pigments : mixer_.allPigments();
+      if (pass.kind == Pass::glaze) {  // a glaze is judged by what it does to the paint under it: mixed for the place
+        r.thickness = 1.5f * s.thickness, r.backing = backing;
+        return uint64_t(1) << 63 | seed >> 1;
+      }
+      if (pass.kind == Pass::draw) r.target = c;
+      r.thickness = 3 * pass.thickness;  // it will lie on paint of nearly its own colour
+      r.backing = pass.kind == Pass::value ? canvas_.base[canvas_.index(w / 2, h / 2)] : flatSpectrum(std::clamp(r.target.x * r.target.x * r.target.x, 0.05f, 0.8f));
+      return uint64_t(passIndex) << 48 | uint64_t(ql + 128) << 32 | uint64_t(qa + 128) << 16 | uint64_t(qb + 128);
+    };
+    if (p.second) {
+      const Color high = p.request.target, low = p.secondRequest.target;
+      Request lit;
+      p.light = pile(high, lit), p.lightRequest = lit;
+      p.second = pile(low, p.secondRequest);
+    }
+    p.pile = pile(target, p.request);
+  }
+  p.good = true;
+  return p;
+}
+
+void Painter::execute(const Pass& pass, Plan& p, Undo& undo, int& used) {
+  // Judge by the 3-norm over the touched pixels: large errors weigh most. A try that does not help is wiped off.
+  static thread_local Judge::View view;
+    view.order = &zone_, view.layer = work;  // hidden places do not count
+  if (eye > 0) judge_.look(view, p.taste, wish_, seen_, p.x0, p.y0, p.x1, p.y1);
+  const double plain = 1 - 0.75 * p.taste.texture;
+  auto gain = [&](std::vector<Color>& keep) {
+    double before = 0, after = 0;
+    keep.resize(undo.saved.size());
+    for (size_t i = 0; i < undo.saved.size(); ++i) {
+      const size_t q = undo.saved[i].q;
+      const Color now = seenAt(int(q % canvas_.w), int(q / canvas_.w));
+      keep[i] = now;
+      if (zone_.d[q] == hidden) continue;
+      const float a = norm(seen_.d[q] - goal_.d[q]), b = norm(now - goal_.d[q]);
+      const float w = zone_.d[q] == finished ? 8.f : 1.f;  // it will not be corrected later
+      before += w * a * a * a, after += w * b * b * b;
+    }
+    before *= plain, after *= plain;
+    if (eye > 0) before += eye * view.costBefore, after += eye * judge_.cost(view, seen_, undo.saved, keep);
+    const double least = 1e-9 * undo.saved.size();  // a stroke must be worth its paint
+    if (pass.kind == Pass::smooth) return before * 1.01 + least - after;  // smoother, and hardly worse
+    return before * 0.97 - after - least;
+  };
+  std::vector<Color> colors, best;
+  double top = 0;
+  used = -1;
+  int last = -1;
+  for (int i = 0; i < p.candidates; ++i) {
+    undo.begin(canvas_.wet.size());
+    apply(canvas_, p.stroke[i], undo);
+    double g = gain(colors);
+    // Over the contour, onto the finished background: a soft edge is good, a spill is wiped off, for nobody corrects it.
+    size_t spilt = 0;
+    if (backgroundDone_)
+      for (const Undo::Saved& t : undo.saved) spilt += scene_.order.d[t.q] == 0;
+    if (spilt > 0.05 * undo.saved.size()) g = -1;
+    if (g > top || pass.kind == Pass::draw || (pass.coat && (used < 0 || g > top))) top = g, used = i, best = colors;
+    last = i;
+    if (i + 1 < p.candidates || used != i) undo.restore(canvas_);
+  }
+  if (used < 0) return;
+  if (used != last) {
+    undo.begin(canvas_.wet.size());
+    apply(canvas_, p.stroke[used], undo);
+  }
+  for (size_t i = 0; i < undo.saved.size(); ++i) seen_.d[undo.saved[i].q] = best[i];
+}
+
+void Painter::run(const Pass& pass, size_t quota) {
+  const int w = canvas_.w, h = canvas_.h, index = ++passes_;
+  const float width = pass.width / canvas_.pixel;
+  layOut(pass, width);
+  // Directions: across the gradient (structure tensor of the goal), diffused from strong edges to flat places, where a
+  // pink-noise direction field takes over.
+  Plane xx(w, h), xy(w, h), yy(w, h);
+#pragma omp parallel for
+  for (int y = 0; y < h; ++y)
+    for (int x = 0; x < w; ++x) {
+      const Color gx = goal_.clamped(x + 1, y) - goal_.clamped(x - 1, y), gy = goal_.clamped(x, y + 1) - goal_.clamped(x, y - 1);
+      xx.at(x, y) = norm2(gx), yy.at(x, y) = norm2(gy), xy.at(x, y) = gx.x * gy.x + gx.y * gy.y + gx.z * gy.z;
+    }
+  Plane near[3] = {blur(xx, 0.5f * width), blur(xy, 0.5f * width), blur(yy, 0.5f * width)};
+  Plane wide[3] = {blur(xx, 3 * width), blur(xy, 3 * width), blur(yy, 3 * width)};
+  const Plane drift = pinkNoise(w, h, 0.5f * std::max(w, h), seed_ + 77 * index);
+  texture_ = Plane(w, h);
+#pragma omp parallel for
+  for (size_t q = 0; q < texture_.d.size(); ++q) texture_.d[q] = std::fabs(wish_.d[q].x - goal_.d[q].x);
+  texture_ = blur(texture_, 0.5f * width);
+  angle_ = Plane(w, h);
+#pragma omp parallel for
+  for (size_t q = 0; q < angle_.d.size(); ++q) {
+    const float flat = 0.02f / width;  // a gradient of 0.02 over the width of the brush is no form
+    const float weak = flat * flat + 0.05f * (wide[0].d[q] + wide[2].d[q]);  // regularizes the direction where there is no gradient
+    const float a = -0.8f + (0.7f + 1.6f * style_.swirl) * drift.d[q];                        // direction of the hand at rest
+    const float bg = 1 - scene_.subject.d[q];
+    const float n = weak * (0.6f + 6 * bg) * (1 + 8 * style_.swirl);
+    const float sxx = near[0].d[q] + 0.15f * wide[0].d[q] + n * std::sin(a) * std::sin(a);
+    const float sxy = near[1].d[q] + 0.15f * wide[1].d[q] - n * std::sin(a) * std::cos(a);
+    const float syy = near[2].d[q] + 0.15f * wide[2].d[q] + n * std::cos(a) * std::cos(a);
+    angle_.d[q] = 0.5f * std::atan2(2 * sxy, sxx - syy) + 0.5f * kPi;
+  }
+
+  const int cell = std::max(2, int(width * 0.8f));
+  size_t strokes = 0, triedHere = 0;
+  // The film goes by painted area: large strokes appear nearly one by one, `every` small ones share a frame.
+  float sinceFrame = 0;
+  auto frameShare = [&](const Stroke& s) { return 1.f / every + s.width * 0.5f * s.path.size() / (0.01f * w * h); };
+  const double started = omp_get_wtime();
+  double told = started;
+  std::vector<Undo> undo(omp_get_max_threads());
+  float errorBefore = error();
+  size_t strokesBefore = 0;
+  for (int round = 0; round < pass.rounds; ++round) {
+    if (round > 0) {  // on to a smaller brush when this one no longer brings the work forward
+      const float e = error();
+      if (strokes >= quota || strokes - strokesBefore < 1 + quota / 50 || (width > 0.02f * std::min(w, h) && e > 0.985f * errorBefore)) break;
+      strokesBefore = strokes;
+      errorBefore = e;
+    }
+    Rng rng(seed_ * 7919 + index * 104729 + round);
+    const int ox = -int(rng.next() % cell), oy = -int(rng.next() % cell);
+    std::vector<Point> cells;
+    for (int y = oy; y < h; y += cell)
+      for (int x = ox; x < w; x += cell) cells.push_back({float(x), float(y)});
+    for (size_t i = cells.size(); i > 1; --i) std::swap(cells[i - 1], cells[rng.next() % i]);
+    // The work is paid by the stroke: it goes first where it promises most, with a third of chance in the order.
+    std::vector<std::pair<float, Point>> order(cells.size());
+    std::vector<float> chance(cells.size());
+    for (float& c : chance) c = std::exp(0.5f * rng.gaussian());
+#pragma omp parallel for
+    for (size_t i = 0; i < cells.size(); ++i) order[i] = {-chance[i] * promise(pass, int(cells[i].x), int(cells[i].y), cell), cells[i]};
+    std::stable_sort(order.begin(), order.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    for (size_t i = 0; i < cells.size(); ++i) cells[i] = order[i].second;
+    size_t enough = pass.rounds > 1 && round + 1 < pass.rounds ? quota * (round + 2) / (pass.rounds + 1) : quota;
+    if (pass.kind == Pass::opaque || pass.kind == Pass::value) {  // from shadow to light among the best places
+      const size_t best = std::min(cells.size(), enough - std::min(enough, strokes));
+      std::stable_sort(cells.begin(), cells.begin() + best, [&](const Point& a, const Point& b) {
+        auto tone = [&](const Point& c) { return int(6 * goal_.clamped(int(c.x) + cell / 2, int(c.y) + cell / 2).x); };
+        return tone(a) < tone(b);
+      });
+    }
+    // Strokes that lie apart can be made at the same time with the same result as one after the other.
+    const size_t chunk = 128;
+    float yield = 0.5f;  // strokes that stay for each place tried, leaky: when it is too low the brush is put away
+    for (size_t from = 0; from < cells.size() && strokes < enough && yield > patience; from += chunk) {
+      const int n = int(std::min(chunk, cells.size() - from));
+      std::vector<Plan> plans(n);
+      const uint64_t base = rng.next();
+#pragma omp parallel for schedule(dynamic, 4)
+      for (int i = 0; i < n; ++i)
+        plans[i] = plan(pass, index, std::max(0, int(cells[from + i].x)), std::max(0, int(cells[from + i].y)), cell, base + i);
+      std::map<uint64_t, Request> wanted;
+      for (const Plan& p : plans)
+        if (p.good && !p.stroke[0].clean) {
+          if (!piles_.count(p.pile)) wanted.emplace(p.pile, p.request);
+          if (p.second && !piles_.count(p.second)) wanted.emplace(p.second, p.secondRequest);
+          if (p.second && !piles_.count(p.light)) wanted.emplace(p.light, p.lightRequest);
+        }
+      std::vector<std::pair<uint64_t, Request>> list(wanted.begin(), wanted.end());
+      std::vector<Pile> mixed(list.size());
+#pragma omp parallel for schedule(dynamic, 1)
+      for (size_t i = 0; i < list.size(); ++i) mixed[i] = mixer_.mix(list[i].second);
+      for (size_t i = 0; i < list.size(); ++i) piles_.emplace(list[i].first, mixed[i]);
+      std::vector<int> waiting;
+      for (int i = 0; i < n; ++i)
+        if (plans[i].good) {
+            for (int k = 0; k < plans[i].candidates && !plans[i].stroke[0].clean; ++k) {
+              Stroke& s = plans[i].stroke[k];
+              const float oil = s.recipe[kMedium];
+              s.recipe = piles_.at(s.streaked ? plans[i].light : plans[i].pile).recipe;
+              if (s.streaked) s.second = piles_.at(plans[i].second).recipe;
+              if (oil > 0) {  // oil from the dipper: the same pigments, further apart
+                const float medium = std::min(0.85f, s.recipe[kMedium] + oil), thin = (1 - medium) / (1 - s.recipe[kMedium]);
+                for (int c = 0; c < kMedium; ++c) s.recipe[c] *= thin;
+                s.recipe[kMedium] = medium;
+              }
+            }
+          waiting.push_back(i);
+        }
+      triedHere += waiting.size();
+      const size_t places = waiting.size(), had = strokes;
+      while (!waiting.empty()) {
+        std::vector<int> wave, later;
+        for (int i : waiting) {
+          bool free = true;  // must not overlap this wave, nor an earlier stroke that had to wait
+          for (const auto* v : {&wave, &later})
+            for (int j : *v)
+              if (plans[i].x0 <= plans[j].x1 && plans[j].x0 <= plans[i].x1 && plans[i].y0 <= plans[j].y1 && plans[j].y0 <= plans[i].y1) {
+                free = false;
+                break;
+              }
+          (free ? wave : later).push_back(i);
+        }
+        if (strokes >= enough) break;
+        if (wave.size() > enough - strokes) wave.resize(enough - strokes);
+        std::vector<int> used(wave.size());
+#pragma omp parallel for schedule(dynamic, 1)
+        for (size_t i = 0; i < wave.size(); ++i) execute(pass, plans[wave[i]], undo[omp_get_thread_num()], used[i]);
+        for (size_t i = 0; i < wave.size(); ++i)
+          if (used[i] >= 0) records.push_back({index, plans[wave[i]].stroke[used[i]]}), ++strokes, sinceFrame += frameShare(plans[wave[i]].stroke[used[i]]);
+        waiting.swap(later);
+        if (watch && every && sinceFrame >= 1) watch(pass.name, records.size()), sinceFrame = 0;
+      }
+      if (places >= 16) yield += 0.25f * (float(strokes - had) / places - yield);
+      const double now = omp_get_wtime();
+      if (now - told > 60) {
+        const double done = (round + double(from + n) / cells.size()) / pass.rounds;
+        std::printf("  %s: %.0f %% of the pass, %zu strokes, %.0f s spent, about %.0f s left in the pass\n", pass.name.c_str(),
+                    100 * done, strokes, now - started, (now - started) * (1 - done) / done);
+        std::fflush(stdout);
+        told = now;
+      }
+    }
+  }
+  tried += triedHere;
+  canvas_.settle(2);
+  if (!pass.wet) canvas_.dry();  // each coat sets before the next: from now on it can only be painted over or varnished
+  refreshSeen();
+  std::printf("%-24s brush %5.4f m  %5zu strokes (%5zu paid for) of %5zu places  error %.4f  %.1f s\n", pass.name.c_str(), pass.width, strokes, quota,
+              triedHere, error(), omp_get_wtime() - started);
+  std::fflush(stdout);
+  if (watch) watch(pass.name, records.size());
+}
