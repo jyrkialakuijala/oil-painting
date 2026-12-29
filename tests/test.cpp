@@ -71,7 +71,7 @@ int main(int argc, char** argv) {
   }
   {  // the order of the work, on a format where all the brushes are used
     Canvas large(1500, 2000, 2e-4f, paints);
-    Scene scene{ColorImage(1500, 2000), Plane(1500, 2000), Plane(1500, 2000), Image<uint8_t>(1500, 2000), 3};
+    Scene scene{ColorImage(1500, 2000), Plane(1500, 2000), Plane(1500, 2000), Image<uint8_t>(1500, 2000), 3, {}, {}, {}};
     const Painter painter(large, scene, mixer, styleByName("classical"), 1);
     const auto passes = painter.layers("background");
     const char* wanted[] = {"underdrawing", "dead colour, broad", "dead colour, drawing", "masses 0", "scraping", "masses 1", "masses 2", "planes 1",
@@ -334,6 +334,45 @@ int main(int argc, char** argv) {
     for (size_t q = 0; q < colours[0].size(); ++q)
       for (int i = 0; i < kBands; ++i) same &= colours[0][q][i] == colours[1][q][i];
     check(same, "the same seed gives the same relief, colours and strokes with 1 and 3 threads");
+  }
+  {  // a hair and a glint before the finished background: painted on top of it, and nothing else there is touched
+    const int w = 200, h = 240;
+    ColorImage photo(w, h, Color{0.75f, 0.8f, 0.85f}), masks(w, h, Color{0.06f, 0, 0}), over = photo;
+    Plane cover(w, h);
+    for (int y = 0; y < h; ++y)
+      for (int x = 0; x < w; ++x) {
+        if (std::hypot(x - 100.f, y - 140.f) < 50) photo.at(x, y) = {0.5f, 0.35f, 0.25f}, masks.at(x, y) = {0.6f, 1, 1 / 255.f};
+        const bool hair = std::abs(x - 100) < 2 && y > 40 && y < 92, glint = std::abs(x - 160) < 3 && std::abs(y - 110) < 3;
+        if (hair) over.at(x, y) = photo.at(x, y) = {0.15f, 0.1f, 0.08f}, cover.at(x, y) = 1;
+        if (glint) over.at(x, y) = photo.at(x, y) = {1, 1, 1}, cover.at(x, y) = 1;
+      }
+    const Style style = styleByName("classical");
+    Canvas small(w, h, 1e-3f, paints);
+    small.prepareSupport("linen", true, 1);
+    const Scene scene = lookAt(photo, masks, paints, 0.6f, style, Plane(), over, cover);
+    check(norm(scene.target.at(100, 60) - scene.target.at(60, 60)) < 0.02, "the background is planned without the hair", norm(scene.target.at(100, 60) - scene.target.at(60, 60)));
+    Painter painter(small, scene, mixer, style, 4);
+    std::vector<Spectrum> before;
+    size_t made = 0;
+    for (const Pass& p : painter.layers("background")) {
+      if (p.over && before.empty()) before = small.base;
+      const size_t had = painter.records.size();
+      painter.run(p, 80);
+      if (p.over) made += painter.records.size() - had;
+      if (p.kind == Pass::light) break;
+    }
+    check(!before.empty() && made > 0, "it is painted in strokes of its own", double(made));
+    double left = 0, touched = 0;
+    for (int y = 48; y < 84; ++y) left += norm(small.colorAt(small.index(100, y)) - scene.over.at(100, y)) / 36;
+    for (int y = 0; y < h; ++y)
+      for (int x = 0; x < w; ++x) {
+        const bool close = (std::abs(x - 100) < 8 && y > 32 && y < 98) || (std::abs(x - 160) < 9 && std::abs(y - 110) < 9);
+        if (scene.order.at(x, y) || close || before.empty()) continue;
+        for (int i = 0; i < kBands; ++i) touched = std::max(touched, std::fabs(double(small.base[small.index(x, y)][i] - before[small.index(x, y)][i])));
+      }
+    check(left < 0.12, "the hair has its colour, mean error", left);
+    check(norm(small.colorAt(small.index(160, 110)) - scene.over.at(160, 110)) < 0.08, "and so has the glint", norm(small.colorAt(small.index(160, 110)) - scene.over.at(160, 110)));
+    check(touched == 0, "the background beside them stays as it was", touched);
   }
   {  // goals by scale: a thin dark line (a spectacle frame) on skin, beside a large dark form
     const int w = 200, h = 160;

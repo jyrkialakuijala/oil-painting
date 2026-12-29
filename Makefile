@@ -21,6 +21,7 @@ build:
 	mkdir -p build
 test: build/test
 	build/test data/pigments.csv
+	python3 tests/test_outline.py
 models: models/face_detection_yunet_2023mar.onnx models/depth_anything_v2_small.onnx
 # Pinned revisions, checked; a broken download never gets its final name.
 YUNET = https://media.githubusercontent.com/media/opencv/opencv_zoo/f12e12798e8314f7c074a6656816c048dcc95b7a/models/face_detection_yunet/face_detection_yunet_2023mar.onnx

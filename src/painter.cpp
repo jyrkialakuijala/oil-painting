@@ -16,17 +16,20 @@ inline float smooth(float a, float b, float x) {
 }
 }  // namespace
 
-Scene lookAt(const ColorImage& photo, const ColorImage& masks, const PaintSet& paints, float depth, const Style& style, const Plane& lamp) {
+Scene lookAt(const ColorImage& photo, const ColorImage& masks, const PaintSet& paints, float depth, const Style& style, const Plane& lamp,
+             const ColorImage& over, const Plane& cover) {
   const int w = photo.w, h = photo.h;
   ColorImage linear(w, h);
   for (size_t i = 0; i < photo.d.size(); ++i)
     linear.d[i] = {srgbDecode(photo.d[i].x), srgbDecode(photo.d[i].y), srgbDecode(photo.d[i].z)};
-  Scene s{ColorImage(w, h), Plane(w, h), Plane(w, h), Image<uint8_t>(w, h), 1};
+  Scene s{ColorImage(w, h), Plane(w, h), Plane(w, h), Image<uint8_t>(w, h), 1, {}, {}, {}};
   for (size_t i = 0; i < photo.d.size(); ++i) s.importance.d[i] = masks.d[i].x, s.subject.d[i] = masks.d[i].y;
   for (size_t i = 0; i < photo.d.size(); ++i) {
     s.order.d[i] = uint8_t(std::lround(masks.d[i].z * 255));
     s.layers = std::max(s.layers, s.order.d[i] + 1);
   }
+  s.cover = cover.d.size() == photo.d.size() ? cover : Plane(w, h);
+  const Plane veil = blur(s.cover, 1.5f);  // the background is painted without them
   // One lamp models the form: `lamp` is how much of its light each place of the sitter gets, by the depth map.
   const bool lit = lamp.d.size() == linear.d.size();
   if (lit)
@@ -34,12 +37,12 @@ Scene lookAt(const ColorImage& photo, const ColorImage& masks, const PaintSet& p
       linear.d[i] = linear.d[i] * std::pow((0.10f + 0.90f * lamp.d[i]) / 0.72f, 1.f * style.modelling * s.subject.d[i]);
   // Against a dark ground the pale fringe that the old background left on the contour would shine: there the sitter
   // takes no more light than a little further in.
-  const Plane soft = blur(s.subject, 0.012f * h);
+  const Plane soft = blur(s.subject, 0.004f * h);
   if (style.darkness > 0) {
     ColorImage in(w, h);
     Plane share(w, h);
     for (size_t i = 0; i < linear.d.size(); ++i) share.d[i] = soft.d[i] > 0.86f, in.d[i] = linear.d[i] * share.d[i];
-    in = blur(in, 0.010f * h), share = blur(share, 0.010f * h);
+    in = blur(in, 0.005f * h), share = blur(share, 0.005f * h);
     for (size_t i = 0; i < linear.d.size(); ++i) {
       if (soft.d[i] > 0.86f || share.d[i] < 1e-3f) continue;
       const Color c = in.d[i] * (1 / share.d[i]);
@@ -50,7 +53,7 @@ Scene lookAt(const ColorImage& photo, const ColorImage& masks, const PaintSet& p
   const float sigma = (0.004f + 0.022f * style.abstraction) * std::min(w, h) * depth;
   ColorImage far(w, h);
   Plane weight(w, h);
-  for (size_t i = 0; i < linear.d.size(); ++i) weight.d[i] = 1.001f - s.subject.d[i], far.d[i] = linear.d[i] * weight.d[i];
+  for (size_t i = 0; i < linear.d.size(); ++i) weight.d[i] = (1.001f - s.subject.d[i]) * std::max(1e-3f, 1 - 4 * veil.d[i]), far.d[i] = linear.d[i] * weight.d[i];
   far = blur(far, sigma), weight = blur(weight, sigma);
   // The range that paint can reach in even light.
   auto lightness = [&](const char* name) {
@@ -71,48 +74,60 @@ Scene lookAt(const ColorImage& photo, const ColorImage& masks, const PaintSet& p
   if (l.empty()) l.push_back(0.5f);
   std::sort(l.begin(), l.end());
   const float lo = std::min(l[l.size() / 200], 0.35f), hi = std::max(l[l.size() - 1 - l.size() / 500], 0.75f);
+  s.over = s.whole = ColorImage(w, h);
+  auto tone = [&](Color c, int x, int y, float bg, float importance, bool thin) {
+    c.x = dark + 0.02f + (white - 0.01f - dark - 0.02f) * std::clamp((c.x - lo) / (hi - lo), -0.02f, 1.02f);
+    // Aerial perspective and a lit centre: the background is quieter, cooler, and falls off to the corners.
+    const float dx = (x - 0.5f * w) / w, dy = (y - 0.42f * h) / h, r2 = dx * dx + dy * dy;
+    const float mid = 0.55f;
+    c.x += bg * depth * (0.12f * (mid - c.x) - 0.05f);
+    c.y *= 1 - 0.25f * bg * depth, c.z *= 1 - 0.25f * bg * depth;
+    c.z -= 0.006f * bg * depth;
+    c.x -= depth * 0.10f * smooth(0.10f, 0.55f, r2) * (0.4f + 0.6f * bg);
+    // Warm lights and cooler shadows on the sitter, in proportion to how light the place is.
+    c.z += (1 - bg) * depth * 0.012f * (c.x - 0.55f) * 2;
+    c.z -= style.cool * 0.012f * (1 - 0.5f * bg), c.y -= style.cool * 0.004f;
+    // The style. Lightness carries the likeness; colour may go its own way.
+    c.x = mid + (c.x - mid) * style.contrast;
+    c.z += (1 - bg) * style.warmth * smooth(0.25f, 0.6f, c.x) * smooth(1.f, 0.75f, c.x);
+    if (style.darkness > 0) {  // the light falls on what matters; the rest sinks towards the brown of the ground
+      const float bright = smooth(0.25f, 0.6f, importance);
+      const float sink = style.darkness * 0.45f * (1 - bright);
+      c.x -= (1 - bg) * sink * (c.x - dark);
+      // The ground of 39 portraits of the time: lightness 0.27 (quartiles 0.22 and 0.36), brown, and lighter behind the
+      // shaded side of the head, so that the light side stands against the dark and the dark side against the light.
+      const float glow = lit ? lamp.at(x, y) : 0.4f, t = bg * style.darkness;
+      const Color ground{0.185f + 0.17f * glow + 0.10f * (c.x - mid), 0.006f + 0.15f * c.y, 0.024f + 0.012f * glow + 0.15f * c.z};
+      c = c * (1 - t) + ground * t;
+      // Lost edges: where the sitter turns away from the light, the contour sinks into the ground.
+      const float edge = 1 - smooth(0.5f, 1.f, soft.at(x, y)), shade = lit ? 1 - smooth(0.05f, 0.45f, lamp.at(x, y)) : 0.f;
+      if (!thin) c = c + (Color{0.28f, 0.010f, 0.026f} - c) * (style.darkness * (1 - bg) * edge * (0.25f + 0.4f * shade));
+    }
+    if (style.wild > 0) {  // the hue turns with the light: violet-blue shadows, green and red halftones, yellow lights
+      const float t = std::clamp((c.x - dark) / (white - dark), 0.f, 1.f);
+      const float hue = -1.6f + 3.1f * smooth(0.05f, 0.95f, t) + 1.1f * std::sin(9.f * t + 2.f * bg);
+      const float strength = 0.13f * (0.35f + std::sin(kPi * std::clamp(t, 0.08f, 0.92f)));
+      c.y += style.wild * (strength * std::cos(hue) - 0.5f * c.y), c.z += style.wild * (strength * std::sin(hue) - 0.5f * c.z);
+    }
+    c.y *= style.chroma, c.z *= style.chroma;
+    c.x = std::clamp(c.x, dark, white);
+    return c;
+  };
 #pragma omp parallel for
   for (int y = 0; y < h; ++y)
     for (int x = 0; x < w; ++x) {
       const float bg = 1 - s.subject.at(x, y), k = 1 / (weight.at(x, y) + 1e-6f);
-      const float use = bg * std::min(1.f, 4 * depth);
-      Color c = oklab(linear.at(x, y) * (1 - use) + far.at(x, y) * (k * use));
-      c.x = dark + 0.02f + (white - 0.01f - dark - 0.02f) * std::clamp((c.x - lo) / (hi - lo), -0.02f, 1.02f);
-      // Aerial perspective and a lit centre: the background is quieter, cooler, and falls off to the corners.
-      const float dx = (x - 0.5f * w) / w, dy = (y - 0.42f * h) / h, r2 = dx * dx + dy * dy;
-      const float mid = 0.55f;
-      c.x += bg * depth * (0.12f * (mid - c.x) - 0.05f);
-      c.y *= 1 - 0.25f * bg * depth, c.z *= 1 - 0.25f * bg * depth;
-      c.z -= 0.006f * bg * depth;
-      c.x -= depth * 0.10f * smooth(0.10f, 0.55f, r2) * (0.4f + 0.6f * bg);
-      // Warm lights and cooler shadows on the sitter, in proportion to how light the place is.
-      c.z += (1 - bg) * depth * 0.012f * (c.x - 0.55f) * 2;
-      c.z -= style.cool * 0.012f * (1 - 0.5f * bg), c.y -= style.cool * 0.004f;
-      // The style. Lightness carries the likeness; colour may go its own way.
-      c.x = mid + (c.x - mid) * style.contrast;
-      c.z += (1 - bg) * style.warmth * smooth(0.25f, 0.6f, c.x) * smooth(1.f, 0.75f, c.x);
-      if (style.darkness > 0) {  // the light falls on what matters; the rest sinks towards the brown of the ground
-        const float bright = smooth(0.25f, 0.6f, s.importance.at(x, y));
-        const float sink = style.darkness * 0.45f * (1 - bright);
-        c.x -= (1 - bg) * sink * (c.x - dark);
-        // The ground of 39 portraits of the time: lightness 0.27 (quartiles 0.22 and 0.36), brown, and lighter behind the
-        // shaded side of the head, so that the light side stands against the dark and the dark side against the light.
-        const float glow = lit ? lamp.at(x, y) : 0.4f, t = bg * style.darkness;
-        const Color ground{0.185f + 0.17f * glow + 0.10f * (c.x - mid), 0.006f + 0.15f * c.y, 0.024f + 0.012f * glow + 0.15f * c.z};
-        c = c * (1 - t) + ground * t;
-        // Lost edges: where the sitter turns away from the light, the contour sinks into the ground.
-        const float edge = 1 - smooth(0.5f, 1.f, soft.at(x, y)), shade = lit ? 1 - smooth(0.05f, 0.45f, lamp.at(x, y)) : 0.f;
-        c = c + (Color{0.28f, 0.010f, 0.026f} - c) * (style.darkness * (1 - bg) * edge * (0.25f + 0.4f * shade));
-      }
-      if (style.wild > 0) {  // the hue turns with the light: violet-blue shadows, green and red halftones, yellow lights
-        const float t = std::clamp((c.x - dark) / (white - dark), 0.f, 1.f);
-        const float hue = -1.6f + 3.1f * smooth(0.05f, 0.95f, t) + 1.1f * std::sin(9.f * t + 2.f * bg);
-        const float strength = 0.13f * (0.35f + std::sin(kPi * std::clamp(t, 0.08f, 0.92f)));
-        c.y += style.wild * (strength * std::cos(hue) - 0.5f * c.y), c.z += style.wild * (strength * std::sin(hue) - 0.5f * c.z);
-      }
-      c.y *= style.chroma, c.z *= style.chroma;
-      c.x = std::clamp(c.x, dark, white);
-      s.target.at(x, y) = c;
+      const float use = bg * std::max(std::min(1.f, 4 * depth), std::min(1.f, 4 * veil.at(x, y)));
+      s.target.at(x, y) = tone(oklab(linear.at(x, y) * (1 - use) + far.at(x, y) * (k * use)), x, y, bg, s.importance.at(x, y), false);
+      const float covered = s.cover.at(x, y);
+      s.over.at(x, y) = s.whole.at(x, y) = s.target.at(x, y);
+      if (covered <= 0) continue;
+      const Color& o = over.at(x, y);
+      Color c = tone(oklab({srgbDecode(o.x), srgbDecode(o.y), srgbDecode(o.z)}), x, y, 0, std::max(0.5f, s.importance.at(x, y)), true);
+      // Before a dark ground they catch the lamp, or nobody would see them.
+      if (std::max(c.x, dark) > s.target.at(x, y).x - 0.09f) c.x = std::max(c.x, s.target.at(x, y).x + 0.12f * style.darkness);
+      s.over.at(x, y) = c;
+      s.whole.at(x, y) = s.target.at(x, y) + (c - s.target.at(x, y)) * std::min(1.f, 1.3f * covered);
     }
   return s;
 }
@@ -153,7 +168,7 @@ float Painter::error() const {
   for (int y = 0; y < seen_.h; ++y) {
     double s = 0, k = 0;
     for (int x = 0; x < seen_.w; ++x) {
-      const float e = norm(seen_.at(x, y) - scene_.target.at(x, y)), w = 0.1f + scene_.importance.at(x, y);
+      const float e = norm(seen_.at(x, y) - scene_.whole.at(x, y)), w = 0.1f + scene_.importance.at(x, y);
       s += double(w) * e * e * e, k += w;
     }
     sums[size_t(y)] = s, weights[size_t(y)] = k;
@@ -174,7 +189,7 @@ std::vector<Pass> Painter::layers(const std::string& knife) const {
                 .layer = layer, .under = under, .share = share};
   };
   auto add = [&](Pass q) {
-    if (q.width < style_.finest) return;
+    if (q.width < style_.finest && !q.over) return;
     if (q.kind == Pass::glaze && !glazes) return;
     if (q.width < 0.03f && q.width > 0.0058f) q.width *= style_.brush;
     if (q.kind == Pass::opaque || q.kind == Pass::light) q.thickness *= style_.body, q.length *= style_.length;
@@ -264,6 +279,16 @@ std::vector<Pass> Painter::layers(const std::string& knife) const {
        .rounds = 3, .background = 0, .share = 5});
   add({.name = "accents, rigger", .tool = Tool::round, .width = 0.0019f, .length = 14, .thickness = 2.8e-5f, .medium = 0.35f, .threshold = 0.022f,
        .finish = 0.55f, .rounds = 3, .background = 0, .share = 6});
+  // What stands out before the background is set down last, in single touches: earrings, spectacle frames, locks of hair, glints.
+  size_t thin = 0;
+  for (float c : scene_.cover.d) thin += c > 0.3f;
+  if (thin) {
+    const float part = std::min(8.f, 1500.f * thin / scene_.cover.d.size());
+    add({.name = "before the background", .tool = Tool::round, .width = std::max(0.0034f, 2.3f * canvas_.pixel / side), .length = 22, .thickness = 3e-5f, .medium = 0.33f, .threshold = 0.03f,
+         .rounds = 2, .over = true, .share = 0.4f * part});
+    add({.name = "before the background, rigger", .tool = Tool::round, .width = 0.0019f, .length = 40, .thickness = 2.5e-5f, .medium = 0.36f, .threshold = 0.02f,
+         .rounds = 3, .over = true, .share = part});
+  }
   add({.name = "lights", .tool = Tool::round, .width = 0.0060f, .length = 8, .thickness = 1.0e-4f, .medium = 0.18f, .threshold = 0.014f, .finish = 0.2f,
        .kind = Pass::light, .background = 0, .share = 1.5f});
   return p;
@@ -329,7 +354,7 @@ ColorImage Painter::goalFor(const Pass& pass, float width) const {
 void Painter::decide(std::vector<Pass>& passes, size_t next, size_t paid) {
   // The brushes that model and draw the sitter; the first coats go everywhere, and glazes, lights and smoothing have rules of their own.
   auto counts = [&](const Pass& p) {
-    return p.kind == Pass::opaque && !p.under && !p.coat && p.tool != Tool::soft && p.tool != Tool::knife && (p.layer != 0 || scene_.layers == 1);
+    return p.kind == Pass::opaque && !p.over && !p.under && !p.coat && p.tool != Tool::soft && p.tool != Tool::knife && (p.layer != 0 || scene_.layers == 1);
   };
   if (next >= passes.size() || !counts(passes[next])) return;
   if (target_.d.empty()) target_ = scene_.target, measure();
@@ -438,6 +463,16 @@ void Painter::layOut(const Pass& pass, float width) {
   if (pass.kind == Pass::value)
     for (Color& c : goal_.d) c = {0.20f + 0.72f * c.x, 0.012f, 0.040f};  // warm monochrome, lights kept high for the colour to come
   zone_ = Image<uint8_t>(canvas_.w, canvas_.h, work);
+  if (pass.over) {  // the background stays as it is but for the thin things themselves, painted on top of it
+    goal_ = seen_, texture_ = Plane(canvas_.w, canvas_.h);
+    Plane room = blur(scene_.cover, std::max(1.f, 0.5f * width));
+    for (size_t q = 0; q < n; ++q) {
+      goal_.d[q] = seen_.d[q] + (scene_.over.d[q] - seen_.d[q]) * std::min(1.f, 1.3f * scene_.cover.d[q]);
+      if (scene_.order.d[q] == 0 && scene_.layers > 1 && room.d[q] < 0.06f) zone_.d[q] = finished;
+    }
+    wish_ = goal_;
+    return;
+  }
   // Texture finer than the brush lies on both sides of the goal (hair, cloth): streaks may stand for it, so it is wished
   // for. A single feature lies on one side only (a spectacle frame): this brush leaves it alone, a finer one will paint it.
   // What comes over the finished drawing (glazes, lights) has to respect all of it.
@@ -553,7 +588,7 @@ Painter::Plan Painter::plan(const Pass& pass, int passIndex, int cx, int cy, int
   mean = std::cbrt(mean / count);
   // The part of the background that runs under the sitter is still background.
   const bool behind = pass.layer == 0 && scene_.layers > 1;
-  const float importance = behind ? 0.06f : scene_.importance.at(bx, by), subject = behind ? 0.f : scene_.subject.at(bx, by);
+  const float importance = pass.over ? 0.7f : behind ? 0.06f : scene_.importance.at(bx, by), subject = behind ? 0.f : scene_.subject.at(bx, by);
   if (importance < pass.finish * (1 - 0.5f * style_.freedom)) return p;
   if (rng.unit() > pass.background + (pass.sitter - pass.background) * subject) return p;
   if (pass.kind != Pass::draw && mean < pass.threshold / (0.45f + 0.9f * importance)) return p;
@@ -602,7 +637,15 @@ Painter::Plan Painter::plan(const Pass& pass, int passIndex, int cx, int cy, int
           zone_.clamped(int(x - sx), int(y - sy)) == finished)
         break;
       const Color g = goal_.clamped(int(x), int(y));
-      if (pass.kind == Pass::draw) {
+      if (pass.over) {  // along the middle of the hair or the frame, to its end
+        float best = -1, at = 0;
+        for (float t = -1.5f; t <= 1.5f; t += 0.5f) {
+          const float c = scene_.cover.clamped(int(x - dy * t), int(y + dx * t)) - 0.02f * std::fabs(t);
+          if (c > best) best = c, at = t;
+        }
+        x -= dy * 0.7f * at, y += dx * 0.7f * at;
+        if (best < 0.12f) break;
+      } else if (pass.kind == Pass::draw) {
         const int ax = int(x), ay = int(y);
         const float g2 = norm(goal_.clamped(ax + 2, ay) - goal_.clamped(ax - 2, ay)) + norm(goal_.clamped(ax, ay + 2) - goal_.clamped(ax, ay - 2));
         if (g2 * width0 < 0.05f) break;
@@ -624,7 +667,7 @@ Painter::Plan Painter::plan(const Pass& pass, int passIndex, int cx, int cy, int
   Spectrum backing = flatSpectrum(0);
   for (const Point& c : control) {
     const int ix = std::clamp(int(c.x), 0, w - 1), iy = std::clamp(int(c.y), 0, h - 1);
-    sum = sum + goal_.at(ix, iy), under = under + seen_.at(ix, iy);
+    sum = sum + (pass.over ? scene_.over.at(ix, iy) : goal_.at(ix, iy)), under = under + seen_.at(ix, iy);
     oil = std::max(oil, canvas_.oil[canvas_.index(ix, iy)]);
     const Spectrum& b = canvas_.base[canvas_.index(ix, iy)];
     for (int i = 0; i < kBands; ++i) backing[i] += b[i] / control.size();
@@ -645,6 +688,11 @@ Painter::Plan Painter::plan(const Pass& pass, int passIndex, int cx, int cy, int
                          : 1 - 0.8f * style_.relief + 1.7f * style_.relief * smooth(0.35f, 0.85f, sum.x);
   // Skin is finished smoother than cloth and background.
   s.thickness = pass.thickness * body * (pass.kind == Pass::opaque ? 1.15f - 0.6f * importance * style_.skinSmooth : 1.f);
+  if (pass.over) {  // a light hand where only a part of the background is covered
+    float covered = 0;
+    for (const Point& c : control) covered += scene_.cover.clamped(int(c.x), int(c.y)) / control.size();
+    s.thickness *= std::clamp(1.4f * covered, 0.3f, 1.f);
+  }
   s.path = smoothPath(control, 0.5f);
   s.reach = std::max(1.3f * 0.5f * s.path.size(), 2.f * s.width);
   // Fat over lean: at least as much oil as in the dry paint below (oil richness is medium / 0.6). Added to the pile's.
@@ -776,7 +824,7 @@ void Painter::execute(const Pass& pass, Plan& p, Undo& undo, int& used) {
     // Over the contour, onto the finished background: a soft edge is good, a spill is wiped off, for nobody corrects it.
     size_t spilt = 0;
     if (backgroundDone_)
-      for (const Undo::Saved& t : undo.saved) spilt += scene_.order.d[t.q] == 0;
+      for (const Undo::Saved& t : undo.saved) spilt += pass.over ? zone_.d[t.q] == finished : scene_.order.d[t.q] == 0;
     if (spilt > (pass.kind == Pass::scrape ? 0 : 0.05 * undo.saved.size())) g = -1;
     if (g > top || pass.kind == Pass::draw || (pass.coat && (used < 0 || g > top))) top = g, used = i, best = colors;
     last = i;
@@ -822,7 +870,7 @@ void Painter::run(const Pass& pass, size_t quota) {
     const float flat = 0.02f / width;  // a gradient of 0.02 over the width of the brush is no form
     const float weak = flat * flat + 0.05f * (wide[0].d[q] + wide[2].d[q]);  // regularizes the direction where there is no gradient
     const float a = -0.8f + (0.7f + 1.6f * style_.swirl) * drift.d[q];                        // direction of the hand at rest
-    const float bg = 1 - scene_.subject.d[q];
+    const float bg = pass.over ? 0.f : 1 - scene_.subject.d[q];
     const float n = weak * (0.6f + 6 * bg) * (1 + 8 * style_.swirl);
     const float sxx = near[0].d[q] + 0.15f * wide[0].d[q] + n * std::sin(a) * std::sin(a);
     const float sxy = near[1].d[q] + 0.15f * wide[1].d[q] - n * std::sin(a) * std::cos(a);

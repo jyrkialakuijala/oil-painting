@@ -20,9 +20,13 @@ struct Scene {
   Plane subject;        // 0 background .. 1 sitter
   Image<uint8_t> order; // which thing lies before which: 0 the farthest; painted from far to near
   int layers = 1;
+  Plane cover;          // 0..1: thin things of the sitter that stand before the background (single hairs, a spectacle frame, an earring, glints)
+  ColorImage over;      // and their colours
+  ColorImage whole;     // the target with them on it
 };
 // photo: encoded sRGB; masks: importance, subject (r, g), order (b, as number / 255). `depth` 0..1: strength of the pictorial means of depth.
-Scene lookAt(const ColorImage& photo, const ColorImage& masks, const PaintSet& paints, float depth, const Style& style, const Plane& lamp = Plane());
+Scene lookAt(const ColorImage& photo, const ColorImage& masks, const PaintSet& paints, float depth, const Style& style, const Plane& lamp = Plane(),
+             const ColorImage& over = ColorImage(), const Plane& cover = Plane());
 
 struct Pass {
   std::string name;
@@ -42,6 +46,7 @@ struct Pass {
   bool under = false;          // the nearer things are not there yet: strokes may run on under them
   bool wet = false;            // a smoothing pass follows before this coat sets
   bool coat = false;           // a first coat: goes wherever the ground is still bare, and stays
+  bool over = false;           // only the thin things that stand before the finished background, each along its own middle
   float share = 1;             // of the strokes that are paid for
   int scale = -1;              // number of its brush in the plan of scales; -1: it goes everywhere
 };

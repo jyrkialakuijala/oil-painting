@@ -12,7 +12,7 @@
 namespace {
 struct Options {
   std::map<std::string, std::string> v = {
-      {"photo", ""},      {"masks", ""}, {"light", ""},   {"out", "out"},     {"data", "data/pigments.csv"}, {"support", "linen"},
+      {"photo", ""},      {"masks", ""}, {"light", ""}, {"over", ""}, {"cover", ""},   {"out", "out"},     {"data", "data/pigments.csv"}, {"support", "linen"},
       {"primed", "1"},    {"palette", "auto"}, {"knife", "background"}, {"height", "0.4"},    {"strokes", "10000"},
       {"depth", "0.6"},   {"seed", "1"},   {"varnish", "-1"}, {"stages", "0"},              {"frames", "0"}, {"reduce", "1"}, {"eye", "0.1"}, {"patience", "0.05"}, {"lamp", "0.5"}, {"goal", "0"}, {"scales", "1"}, {"style", "classical"}, {"freedom", "-1"}, {"abstraction", "-1"}};
   const std::string& operator[](const std::string& k) const { return v.at(k); }
@@ -105,12 +105,21 @@ int main(int argc, char** argv) try {
     lamp = Plane(l.w, l.h);
     for (size_t i = 0; i < l.d.size(); ++i) lamp.d[i] = l.d[i].x;
   }
-  const Scene scene = lookAt(photo, masks, paints, o.number("depth"), style, lamp);
+  ColorImage over;
+  Plane cover;
+  if (!o["over"].empty() && !o["cover"].empty()) {
+    over = readPng(o["over"]);
+    const ColorImage c = readPng(o["cover"]);
+    if (over.w != photo.w || over.h != photo.h || c.w != photo.w || c.h != photo.h) throw std::runtime_error("the photo and its thin things differ in size");
+    cover = Plane(c.w, c.h);
+    for (size_t i = 0; i < c.d.size(); ++i) cover.d[i] = c.d[i].x;
+  }
+  const Scene scene = lookAt(photo, masks, paints, o.number("depth"), style, lamp, over, cover);
   const std::string out = o["out"];
   {
     ColorImage t(photo.w, photo.h);
     for (size_t i = 0; i < t.d.size(); ++i) {
-      const Color c = oklabToLinear(scene.target.d[i]);
+      const Color c = oklabToLinear(scene.whole.d[i]);
       t.d[i] = {srgbEncode(c.x), srgbEncode(c.y), srgbEncode(c.z)};
     }
     writePng(out + "/target.png", t);

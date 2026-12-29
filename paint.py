@@ -7,6 +7,7 @@ Finds the face and the sitter, decides where the finish goes, and runs the C++ p
 import argparse, glob, hashlib, io, json, os, shutil, subprocess, sys, time
 import cv2
 import numpy as np
+from outline import outline
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -293,14 +294,19 @@ def main():
     subject = subject.astype(np.float32)
     if near is not None:
         subject = refine_outline(bgr, subject).astype(np.float32)
+    subject, cover, over = outline(bgr, subject, face)
+    if (cover > 0.3).any():
+        print(f"thin things before the background (hair, spectacles, jewellery): {100 * (cover > 0.3).mean():.2f} % of the picture")
     order = painting_order(near, subject)
     print(f"things from far to near, share of the picture: {np.round(np.bincount(order.ravel()) / order.size, 2).tolist()}")
     masks = np.stack([order / 255, subject, importance_map(subject.shape, face, subject)], -1)  # b, g, r
     if face is not None:
         cv2.imwrite(os.path.join(out, "light.png"), cv2.cvtColor(np.round(lamp_map(near, subject, face, bgr) * 255).astype(np.uint8), cv2.COLOR_GRAY2BGR))
     cv2.imwrite(os.path.join(out, "photo.png"), bgr)
+    cv2.imwrite(os.path.join(out, "over.png"), over)
+    cv2.imwrite(os.path.join(out, "cover.png"), cv2.cvtColor(np.round(cover * 255).astype(np.uint8), cv2.COLOR_GRAY2BGR))
     cv2.imwrite(os.path.join(out, "masks.png"), np.round(masks * 255).astype(np.uint8))
-    subprocess.run([os.path.join(HERE, "build", "oilpaint"), "--photo", f"{out}/photo.png", "--masks", f"{out}/masks.png", "--light", f"{out}/light.png" if face is not None else "", "--out", out,
+    subprocess.run([os.path.join(HERE, "build", "oilpaint"), "--photo", f"{out}/photo.png", "--masks", f"{out}/masks.png", "--over", f"{out}/over.png", "--cover", f"{out}/cover.png", "--light", f"{out}/light.png" if face is not None else "", "--out", out,
                     "--data", os.path.join(HERE, "data", "pigments.csv"), "--support", o.support, "--primed", "0" if o.raw else "1",
                     "--palette", o.palette, "--knife", o.knife, "--height", str(o.height), "--strokes", str(o.strokes),
                     "--depth", str(o.depth), "--varnish", str(o.varnish), "--seed", str(o.seed),

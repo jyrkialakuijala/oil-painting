@@ -63,6 +63,10 @@ a colour profile (Display P3 and others) are converted to sRGB.
 - An optimization decides which brush works where on the sitter: for each place the cheapest sequence of brushes, as a shortest path, with the
   strokes as cost against the error that stays. So skin with a frame on it gets the broad brush and then at once the finest one. It is
   decided again before each brush, from what is really on the canvas. Thick lights keep away from finished thin features.
+- Thin things of the sitter that stand before the background (loose hair, a spectacle frame, an earring, glints on a lens) are found by
+  `outline.py`: how far each point is from the background as it would be without the sitter. The background is painted without them, and
+  they are set on top of it at the end, each along its own middle and with a lighter hand the less they cover. Wires, houses and
+  horizons are left to the background: they run on into it, or differ in colour, or lie where it is restless.
 - Each stroke is tried in up to five ways (smaller, thicker, with more oil, with a brush loaded with two tones), judged, and wiped off
   if none helps. `src/judge.h` is the eye: the layers of butteraugli, split into log-polar Gabor bands, with masking and a
   3-norm. Texture can count by its envelope only, so streaks may stand for hair.
