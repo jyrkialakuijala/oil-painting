@@ -6,7 +6,7 @@ ColorImage render(const Canvas& c, const Light& light) {
   const int w = c.w, h = c.h;
   Plane z(w, h);
   for (size_t q = 0; q < z.d.size(); ++q) z.d[q] = (c.relief[q] + c.film[q]) / c.pixel;  // in pixels
-  const Plane level = blur(z, 1 + 2 * light.varnish);  // the varnish surface is smoother than the paint
+  const Plane level = blur(z, 1 + 5 * light.varnish);  // the varnish surface is smoother than the paint
   const Plane broad = blur(z, 6);
   const float lx = std::cos(light.elevation) * std::cos(light.azimuth), ly = -std::cos(light.elevation) * std::sin(light.azimuth),
               lz = std::sin(light.elevation);
@@ -44,7 +44,7 @@ ColorImage render(const Canvas& c, const Light& light) {
       const float a2 = rough * rough * rough * rough;
       const float nh = std::max(0.f, (s[0] * hx + s[1] * hy + s[2] * hz) / hn), den = nh * nh * (a2 - 1) + 1;
       const float gloss = 0.04f * a2 / (4 * den * den) * shade / lz * (1 - light.ambient);
-      Color e = d * lit + Color{1, 1, 1} * (gloss * 0.9f + 0.004f);
+      Color e = d * lit + Color{1, 1, 1} * (gloss * 0.9f + 0.004f * (1 - 0.7f * light.varnish));
       out.at(x, y) = {srgbEncode(e.x), srgbEncode(e.y), srgbEncode(e.z)};
     }
   return out;

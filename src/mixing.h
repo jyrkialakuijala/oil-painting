@@ -21,8 +21,8 @@ struct Pile {
 
 class Mixer {
  public:
-  explicit Mixer(const PaintSet& paints);
-  // Regularized Gauss-Newton in the fractions, then no more than four pigments: painters do not mix ten tubes.
+  explicit Mixer(const PaintSet& paints, int most = 4);
+  // Regularized Gauss-Newton in the fractions, then no more than `most` pigments: painters do not mix ten tubes.
   Pile mix(const Request& r) const;
   uint32_t allPigments() const { return (1u << paints_.count()) - 1; }
   uint32_t transparentPigments() const;
@@ -32,6 +32,7 @@ class Mixer {
   Color colorOf(const Mixture& m, const Request& r) const;
   Pile refine(Mixture m, const Request& r, uint32_t allowed, int steps) const;
   const PaintSet& paints_;
+  int most_;
   struct Known {
     Mixture recipe;
     Color masstone;

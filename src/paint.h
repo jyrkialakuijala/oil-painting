@@ -7,7 +7,8 @@
 
 constexpr int kComponents = 16;            // 15 pigments and the medium
 constexpr int kMedium = kComponents - 1;   // linseed oil (and solvent, in washes)
-constexpr float kWhiteScattering = 1.0e5f;  // S of titanium white paint, 1/m: the scale of the relative data
+constexpr float kWhiteScattering = 1.0e5f;  // S of the white, 1/m: the scale of the relative data. An estimate,
+                                           // near lead white in oil; modern titanium white in oil hides about four times better
 
 // Volumes of the components of paint. In a wet film: thickness of each, m. In a recipe: fractions with sum 1.
 struct alignas(64) Mixture {

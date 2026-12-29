@@ -5,6 +5,8 @@
 
 #include "canvas.h"
 
+constexpr int kLoadSamples = 8;  // places across a brush whose paint is followed
+
 enum class Tool { flat, filbert, round, soft, knife };
 
 struct Point {
@@ -18,8 +20,10 @@ struct Stroke {
   float reach = 200;        // pixels of path that the load lasts for
   Mixture recipe{};         // fractions, sum 1
   Mixture second{};         // for a double-loaded brush: other tufts carry this paint; streaks (hair, cloth, water)
+  std::vector<Mixture> load;  // paint found at even places across the tool, fractions; empty: `recipe` everywhere
   bool streaked = false;
   bool clean = false;       // a clean tool, without paint: smooths what is wet (a knife levels it, a soft brush blends it)
+  bool scrape = false;      // a clean knife that shaves the ridges off dry paint, `thickness` below their mean level at most
   uint64_t seed = 1;
 };
 
@@ -28,7 +32,7 @@ class Undo {
  public:
   struct Saved {
     size_t q;
-    float film;
+    float film, relief;
     Mixture wet;
   };
   std::vector<Saved> saved;
@@ -40,10 +44,10 @@ class Undo {
   void touch(const Canvas& c, size_t q) {
     if (stamp_[q] == id_) return;
     stamp_[q] = id_;
-    saved.push_back({q, c.film[q], c.wet[q]});
+    saved.push_back({q, c.film[q], c.relief[q], c.wet[q]});
   }
   void restore(Canvas& c) const {
-    for (const Saved& s : saved) c.wet[s.q] = s.wet, c.film[s.q] = s.film;
+    for (const Saved& s : saved) c.wet[s.q] = s.wet, c.film[s.q] = s.film, c.relief[s.q] = s.relief;
   }
 
  private:

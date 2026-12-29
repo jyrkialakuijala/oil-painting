@@ -251,7 +251,9 @@ async function start() {
   const value = id => parseFloat($(id).value);
   for (const name of Object.keys(lamps)) $('lamp').add(new Option(name, name));
   const wish = new URLSearchParams(location.hash.slice(1));  // e.g. #yaw=0.5&lamp=2&varnish=1
-  for (const [k, v] of wish) if (k in cam) cam[k] = parseFloat(v); else if (k === 'lamp') $('lamp').selectedIndex = +v; else if (k !== 'still' && $(k)) $(k).value = v;
+  const range = {away: [0.03, 3], pitch: [-1.5, 1.5]}, clamp = (v, [a, b]) => Math.min(b, Math.max(a, v));
+  for (const [k, v] of wish) if (k in cam) { if (Number.isFinite(parseFloat(v))) cam[k] = clamp(parseFloat(v), range[k] || [-1e3, 1e3]); }
+    else if (k === 'lamp') $('lamp').selectedIndex = clamp(Math.trunc(+v) || 0, [0, $('lamp').length - 1]); else if (k !== 'still' && $(k)) $(k).value = v;
 
   let asked = false;
   const ask = () => { if (!asked) { asked = true; requestAnimationFrame(() => draw()); } };
@@ -275,7 +277,7 @@ async function start() {
     u.set(m, 0); u.set([...eye, 1], 16);
     u.set([Math.cos(el) * Math.cos(az), Math.cos(el) * Math.sin(az), Math.sin(el), value('ambient')], 20);
     u.set([half[0], half[1], shown.pixel, value('relief')], 24);
-    u.set([value('varnish'), value('age'), +$('mode').value, 0.0015], 28);
+    u.set([value('varnish'), value('age'), +$('mode').value, meta.top || 0.0015], 28);
     u.set(meta.mean, 32);
     meta.basis.forEach((b, k) => u.set(b, 48 + 16 * k));
     const rgb = weights(lamps[$('lamp').value], value('adapt'));
@@ -340,20 +342,21 @@ async function start() {
   $('panel').addEventListener('input', ask);
   addEventListener('resize', ask);
   draw();
-  if ($('strokes').textContent) await timeline().catch(e => problems.push('timeline: ' + e.message));
+  if ($('strokes').textContent) await timeline().catch(e => { problems.push('timeline: ' + e.message); console.error('timeline: ' + e.message); $('time').style.display = 'flex'; $('time').textContent = 'No timeline: ' + e.message; });
 
   // The timeline: the engine that painted the picture paints it again in a worker; what it changed goes into textures.
   async function timeline() {
     const [wasm, strokes] = await Promise.all([unpack('engine'), unpack('strokes')]);
     const view = new DataView(strokes.buffer), int = o => view.getInt32(o, true), real = o => view.getFloat32(o, true);
-    const pixel = real(12), passes = [], list = [], tools = ['flat brush', 'filbert', 'round brush', 'soft brush', 'palette knife'];
-    let o = 40 + 2 * 16 * 16 * 4;
-    for (let i = 0; i < int(32); i++, o += 36) passes.push(new TextDecoder().decode(strokes.subarray(o + 4, o + 36)).replace(/\0.*/s, ''));
-    for (let i = 0; i < int(36); i++) {
-      list.push([passes[int(o)], (int(o + 8) & 2 ? 'clean ' : int(o + 8) & 1 ? 'two-toned ' : '') + tools[int(o + 4)], real(o + 16) * pixel]);
-      o += 164 + 4 * (Math.ceil((int(o + 12) - 1) / 6) + 1);
+    if (int(0) !== 0x324c494f) throw new Error('the recording has another format');  // see src/recording.h
+    const pixel = real(24), passes = [], list = [], tools = ['flat brush', 'filbert', 'round brush', 'soft brush', 'palette knife'];
+    let o = 52 + 2 * 16 * 16 * 4;
+    for (let i = 0; i < int(44); i++, o += 36) passes.push(new TextDecoder().decode(strokes.subarray(o + 4, o + 36)).replace(/\0.*/s, ''));
+    for (let i = 0; i < int(48); i++) {
+      list.push([passes[int(o)], (int(o + 8) & 4 ? 'scraping ' : int(o + 8) & 2 ? 'clean ' : int(o + 8) & 1 ? 'two-toned ' : '') + tools[int(o + 4)], real(o + 16) * pixel]);
+      o += 164 + (int(o + 8) & 8 ? 256 : 0) + 4 * (Math.ceil((int(o + 12) - 1) / 6) + 1);
     }
-    const shrink = Math.max(1, Math.ceil(int(8) / 1000));
+    const shrink = Math.max(1, Math.ceil(int(20) / 1000));
     const optics = [...meta.mean, ...meta.basis.flatMap(b => { const s = b.reduce((a, v) => a + v * v, 0) + 1e-12; return b.map(v => v / s); }), meta.median];
     const worker = new Worker(URL.createObjectURL(new Blob([$('worker').textContent], {type: 'text/javascript'})));
     const slider = $('stroke'), play = $('play');

@@ -3,9 +3,10 @@
 let x, opened, optics, target = 0, busy = false;
 const bytes = () => new Uint8Array(x.memory.buffer);
 function open() {
-  bytes().set(opened.strokes, x.replayInput(opened.strokes.length));
+  const at = x.replayInput(opened.strokes.length);  // may grow the memory: the view is made after it
+  bytes().set(opened.strokes, at);
   const count = x.replayOpen(opened.shrink, optics);
-  if (count < 0) throw new Error('the recording of the strokes is damaged');
+  if (count < 0) throw new Error('the recording of the strokes is damaged, or from another version of the engine');
   return count;
 }
 function send() {

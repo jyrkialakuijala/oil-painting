@@ -1,10 +1,13 @@
 // Tests of the physics and of the rules of the work. usage: test data/pigments.csv
+#include <omp.h>
+
 #include <cstdio>
 #include <numeric>
 
 #include "judge.h"
 #include "mixing.h"
 #include "painter.h"
+#include "palette.h"
 #include "rng.h"
 #include "tools.h"
 
@@ -63,7 +66,27 @@ int main(int argc, char** argv) {
       if (std::fabs(p.recipe.total() - 1) > 1e-4) worst = 1;
     }
     check(worst < 0.02, "the mixer finds reachable colours, worst Oklab error", worst);
-    check(most <= 5, "with few pigments", most);
+    check(most <= 4, "with at most four pigments", most);
+  }
+  {  // the order of the work, on a format where all the brushes are used
+    Canvas large(1500, 2000, 2e-4f, paints);
+    Scene scene{ColorImage(1500, 2000), Plane(1500, 2000), Plane(1500, 2000), Image<uint8_t>(1500, 2000), 3};
+    const Painter painter(large, scene, mixer, styleByName("classical"), 1);
+    const auto passes = painter.layers("background");
+    const char* wanted[] = {"underdrawing", "dead colour, broad", "dead colour, drawing", "masses 0", "scraping", "masses 1", "masses 2", "planes 1",
+                            "turns of the form 1", "drawing, small filbert", "drawing, round", "drawing, fine round", "glazes", "accents", "lights"};
+    size_t at = 0;
+    for (const Pass& p : passes) at += at < std::size(wanted) && p.name == wanted[at];
+    check(at == std::size(wanted), "all kinds of work, in the order of the masters", double(at));
+  }
+  {  // a colour that the palette cannot reach gives a sound recipe and says how far off it is
+    const PaintSet zorn = loadPaints(argc > 1 ? argv[1] : "data/pigments.csv", paletteByName("zorn"));
+    const Mixer few(zorn);
+    const Pile p = few.mix({{0.7f, -0.2f, 0.1f}, 1e-4f, 0.2f, few.allPigments(), flatSpectrum(0.4f)});
+    bool sound = std::fabs(p.recipe.total() - 1) < 1e-4f;
+    for (float f : p.recipe.v) sound &= f >= 0;
+    check(sound && p.error > 0.1f && p.error < 1, "an unreachable green is reported as far off", p.error);
+    check(few.transparentPigments() == 0, "no glaze from body colours only");
   }
   Canvas canvas(300, 240, 2e-4f, paints);
   canvas.prepareSupport("linen", true, 3);
@@ -130,6 +153,78 @@ int main(int argc, char** argv) {
     c.dry();
     check(c.relief == relief, "and does nothing to dry paint");
   }
+  {  // scraping: dry ridges come down, the support is not cut, and it can be undone
+    Canvas c(300, 200, 2e-4f, paints);
+    c.prepareSupport("linen", true, 3);
+    Stroke s;
+    s.width = 60, s.thickness = 1.5e-4f, s.reach = 400, s.recipe[white] = 1;
+    s.path = smoothPath({{30, 100}, {270, 100}}, 0.5f);
+    undo.begin(c.wet.size());
+    apply(c, s, undo);
+    c.dry();
+    auto rough = [&] {
+      double sum = 0, square = 0;
+      for (int x = 90; x < 210; ++x)
+        for (int y = 85; y < 115; ++y) sum += c.relief[c.index(x, y)], square += double(c.relief[c.index(x, y)]) * c.relief[c.index(x, y)];
+      return std::sqrt(square / 3600 - sum * sum / 3600 / 3600);
+    };
+    const auto relief = c.relief;
+    const double before = rough();
+    Stroke t = s;
+    t.tool = Tool::knife, t.clean = t.scrape = true, t.width = 50, t.thickness = 1e-4f;
+    undo.begin(c.wet.size());
+    apply(c, t, undo);
+    check(rough() < 0.6 * before, "scraping evens dry paint", rough() / before);
+    bool cut = false, raised = false;
+    for (size_t q = 0; q < relief.size(); ++q) cut |= c.relief[q] < std::min(relief[q], c.support[q]), raised |= c.relief[q] > relief[q];
+    check(!cut && !raised, "it neither cuts the support nor raises anything");
+    undo.restore(c);
+    check(c.relief == relief, "scraping can be undone");
+  }
+  {  // the palette: folding mixes and keeps every volume; what leaves the tubes is on the board, on brushes or in the rag
+    Lump l;
+    for (int y = 0; y < Lump::kSide; ++y)
+      for (int x = 0; x < Lump::kSide; ++x)
+        for (int z = 0; z < Lump::kLayers; ++z) l.at(x, y, z)[x < Lump::kSide / 2 ? 0 : 1] = 1e-4f;
+    auto spread = [&] {  // 0.5 when unmixed, 0 when even
+      double s = 0;
+      for (const Mixture& m : l.part) s += std::fabs(m[0] / m.total() - 0.5);
+      return s / l.part.size();
+    };
+    const Mixture v = l.volumes();
+    std::vector<double> after;
+    Rng turns(3);
+    for (int i = 0; i < 60; ++i) {
+      const int from = int(turns.next() % 21) - 5;
+      l.fold(i & 1, turns.next() & 1, from, from + 10);
+      if (i == 5 || i == 59) after.push_back(spread());
+    }
+    const Mixture w = l.volumes();
+    check(std::fabs(w[0] / v[0] - 1) < 1e-4 && std::fabs(w[1] / v[1] - 1) < 1e-4, "folding keeps the paint", w[0] / v[0] - 1);
+    check(after[0] > 0.05 && after[1] < 0.01, "a few folds leave streaks, many mix", after[0]);
+    Palette palette(paints, 5);
+    Mixture recipe{};
+    recipe[white] = 0.6f, recipe[(white + 1) % paints.count()] = 0.25f, recipe[kMedium] = 0.15f;
+    const int pile = palette.mix({0.7f, 0, 0}, recipe, 1e-7, 8, false);
+    check(palette.find({0.7f, 0.005f, 0}, 0.15f, 0.014f, false) == pile && palette.find({0.6f, 0, 0}, 0.15f, 0.014f, false) < 0, "a pile is found by its colour");
+    double streaks = 0, whites = 0;
+    for (int i = 0; i < 40; ++i) {
+      Palette::Spot spot;
+      const auto load = palette.load(pile, 0.01f, 1e-7, 100 + i, spot);
+      float lo = 1, hi = 0;
+      for (const Mixture& m : load) lo = std::min(lo, m[white]), hi = std::max(hi, m[white]), whites += m[white] / 320;
+      streaks += (hi - lo) / 40;
+      if (i % 3 == 0) palette.putBack(spot, load, 1e-7);
+    }
+    check(streaks > 0.01, "a brush picks up streaks", streaks);
+    check(std::fabs(whites - 0.6) < 0.05, "and the right paint on the whole", whites);
+    for (int i = 0; i < 60; ++i) palette.mix({0.3f, 0, 0.01f * i}, recipe, 1e-7, 8, false);
+    double worst = 0;
+    const Mixture rest = palette.onBoard();
+    for (int c : {white, (white + 1) % paints.count(), kMedium})
+      worst = std::max(worst, std::fabs((rest[c] + palette.onBrushes[c] + palette.scrapedOff[c]) / double(palette.fromTubes[c]) - 1));
+    check(worst < 2e-3, "no paint is lost or made on the palette", worst);
+  }
   {  // the judge: exactly the goal costs nothing; streaks out of phase are good texture but bad points; crosswise is bad
     const Judge judge;
     ColorImage goal(200, 200), same(200, 200), shifted(200, 200), across(200, 200);
@@ -157,7 +252,10 @@ int main(int argc, char** argv) {
       }
     const Style style = styleByName("classical");
     std::vector<float> relief[2];
+    std::vector<Spectrum> colours[2];
+    std::vector<std::pair<int, uint64_t>> strokes[2];
     for (int turn = 0; turn < 2; ++turn) {
+      omp_set_num_threads(turn ? 1 : 3);  // neither the seed's work nor its result may depend on the threads
       Canvas small(200, 240, 1e-3f, paints);
       small.prepareSupport("linen", true, 1);
       const Scene scene = lookAt(photo, masks, paints, 0.5f, style);
@@ -168,7 +266,7 @@ int main(int argc, char** argv) {
       int layer = 0;
       bool wet = false;
       std::vector<float> oil;
-      size_t looked = 0, lean = 0;
+      size_t looked = 0, lean = 0, lower = 0, scraped = 0, scrapedSky = 0;
       auto volumeOf = [](const Canvas& c) { return c.wetVolume(); };
       size_t onBackground = 0, under = 0;
       std::vector<Color> sky;
@@ -184,7 +282,10 @@ int main(int argc, char** argv) {
         if (later && base.empty()) base = small.base, height = small.relief;
         wet |= volumeOf(small) > 0 && p.kind != Pass::smooth;
         const size_t first = painter.records.size();
+        const auto heightBefore = small.relief;
         painter.run(p, 60);
+        for (size_t q = 0; q < heightBefore.size(); ++q)
+          if (small.relief[q] < heightBefore[q]) ++(p.kind != Pass::scrape ? lower : scene.order.d[q] == 0 ? scrapedSky : scraped);
         for (size_t r = first; r < painter.records.size(); ++r) {
           const auto& path = painter.records[r].stroke.path;
           const Point m = path[path.size() / 2];
@@ -196,7 +297,7 @@ int main(int argc, char** argv) {
         last = painter.records.size();
         if (p.name.rfind("masses", 0) == 0) order &= p.layer >= layer, layer = p.layer;
         if (p.kind == Pass::draw || p.wet) continue;
-        for (size_t q = 0; q < oil.size(); q += 37) ++looked, lean += small.oil[q] < std::min(0.65f, oil[q]) - 0.12f;
+        for (size_t q = 0; q < oil.size(); q += 37) ++looked, lean += p.kind != Pass::light && small.oil[q] < oil[q] - 0.12f;
       }
       check(within, "no more strokes than paid for", double(last));
       check(order, "far before near");
@@ -207,24 +308,28 @@ int main(int argc, char** argv) {
       for (int y = 0; y < 240; ++y)
         for (int x = 0; x < 200; ++x)
           if (std::hypot(x - 100.f, y - 120.f) > 72) change = std::max(change, double(norm(small.colorAt(small.index(x, y)) - sky[small.index(x, y)])));
-      size_t lower = 0, altered = 0;
+      size_t altered = 0;
       for (int y = 0; y < 240; ++y)
         for (int x = 0; x < 200; ++x) {
           const size_t q = small.index(x, y);
-          lower += small.relief[q] < height[q];
           bool same = small.relief[q] == height[q];
           for (int i = 0; i < kBands; ++i) same &= small.base[q][i] == base[q][i];
           altered += !same && std::hypot(x - 100.f, y - 120.f) > 72;
         }
       check(!wet, "each coat is dry before the next");
-      check(lower == 0, "dry paint is never taken away, pixels", double(lower));
+      check(lower == 0, "no brush takes dry paint away, pixels", double(lower));
+      check(scraped > 0 && scrapedSky == 0, "the knife scrapes under the sitter only, pixels of sky", double(scrapedSky));
       check(altered == 0, "the background is bit for bit as painted, pixels altered", double(altered));
       check(change < 0.05, "the background stays as first painted", change);
       check(kept, "no layer spoils what is already painted");
       check(painter.error() < 0.5f * start, "the painting approaches the goal", painter.error() / start);
-      relief[turn] = small.relief;
+      relief[turn] = small.relief, colours[turn] = small.base;
+      for (const Record& r : painter.records) strokes[turn].push_back({r.pass, r.stroke.seed});
     }
-    check(relief[0] == relief[1], "the same seed gives the same painting");
+    bool same = relief[0] == relief[1] && strokes[0] == strokes[1];
+    for (size_t q = 0; q < colours[0].size(); ++q)
+      for (int i = 0; i < kBands; ++i) same &= colours[0][q][i] == colours[1][q][i];
+    check(same, "the same seed gives the same relief, colours and strokes with 1 and 3 threads");
   }
   std::printf(failed ? "%d FAILED\n" : "all passed\n", failed);
   return failed != 0;

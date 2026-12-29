@@ -22,6 +22,11 @@ struct Style {
   bool dots = false;        // lights as small round dots (pointilles) and not as strokes
   bool glaze = true;
   float abstraction = 0.5f;  // how much more freely the background is painted than the sitter
+  float modelling = 0.3f;    // 0: the light of the photograph .. 1: one lamp from the side models the form
+  float warmth = 0;         // Oklab b added in the lights of the sitter: ochre in the flesh, and old varnish
+  float unity = 0;          // 0: broken colour may go anywhere .. 1: the background has one hue, and only its tone varies
+  float varnish = 0.35f;    // 0 none .. 1 a full gloss: deepens the darks
+  int tubes = 4;            // most pigments in one mixture
   std::string palette = "full";
   // Ground: raw umber, burnt sienna, yellow ochre, white in the imprimatura, and its thickness in m.
   float ground[4] = {0.5f, 0.4f, 0.4f, 0};
@@ -42,12 +47,13 @@ inline Style styleByName(const std::string& name) {
     s.contrast = 1.15f, s.wild = 0.8f, s.skinSmooth = 0, s.glaze = false;
   } else if (name == "rembrandt") {
     // Chiaroscuro out of a brown ground: shadows thin, lights in thick ridges, few colours.
-    s.palette = "rembrandt", s.freedom = 0.35f, s.finest = 0.0028f, s.brush = 1.15f, s.body = 1.5f, s.relief = 1, s.contrast = 1.15f;
-    s.abstraction = 0.8f, s.darkness = 0.8f, s.chroma = 0.95f, s.skinSmooth = 0.35f, s.broken = 0.008f;
+    s.palette = "rembrandt", s.freedom = 0.35f, s.finest = 0.0028f, s.brush = 1.15f, s.body = 1.25f, s.relief = 1, s.contrast = 1.05f;
+    s.abstraction = 0.8f, s.darkness = 0.9f, s.chroma = 0.95f, s.skinSmooth = 0.9f, s.broken = 0.006f;
+    s.modelling = 1, s.warmth = 0.024f, s.unity = 0.85f, s.tubes = 3, s.varnish = 0.75f;
     s.ground[0] = 0.6f, s.ground[1] = 0.6f, s.ground[2] = 0.3f, s.ground[3] = 0.05f, s.groundThickness = 3e-5f;
   } else if (name == "vermeer") {
     // Even daylight from the side: smooth passages, clear colours, dots of thick paint for the sparkle.
-    s.palette = "vermeer", s.freedom = 0.08f, s.body = 0.7f, s.relief = 0.3f, s.cool = 1, s.dots = true, s.skinSmooth = 1.3f, s.chroma = 1.08f;
+    s.palette = "vermeer", s.freedom = 0.08f, s.body = 0.7f, s.relief = 0.3f, s.cool = 1, s.dots = true, s.modelling = 0.5f, s.warmth = 0.006f, s.unity = 0.6f, s.tubes = 3, s.skinSmooth = 1.3f, s.chroma = 1.08f;
     s.ground[0] = 0.25f, s.ground[1] = 0.05f, s.ground[2] = 0.5f, s.ground[3] = 0.4f;
   } else {
     throw std::runtime_error("unknown style: " + name + " (classical, loose, expressive, fauve, rembrandt, vermeer)");

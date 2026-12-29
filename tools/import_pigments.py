@@ -11,6 +11,7 @@ bands = np.arange(400, 701, 20)
 print("# Source: Y. Okumura, 'Developing a Spectral and Colorimetric Database of Artist Paint Materials',")
 print("# RIT thesis 2005; as distributed in github.com/rubenwiersma/painting_tools (MIT licence).")
 print("# Two-constant Kubelka-Munk K and S, relative to S(titanium white) = 1; Saunderson k1 0.0308, k2 0.606.")
+print("# Measured in an acrylic binder; used here for the same pigments in linseed oil. Resampled by tools/import_pigments.py.")
 print("name," + ",".join(f"K{b}" for b in bands) + "," + ",".join(f"S{b}" for b in bands))
 for row in csv.reader(open(os.path.join(d, "okumura.rs")), delimiter="\t"):
     v = np.array([float(x) for x in row[1:] if x])

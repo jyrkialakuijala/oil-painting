@@ -1,5 +1,6 @@
 // The painter: looks at the photograph, plans one stroke at a time, tries it, and wipes it off if it does not help.
 #pragma once
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <string>
@@ -8,6 +9,7 @@
 #include "canvas.h"
 #include "judge.h"
 #include "mixing.h"
+#include "palette.h"
 #include "style.h"
 #include "tools.h"
 
@@ -19,7 +21,7 @@ struct Scene {
   int layers = 1;
 };
 // photo: encoded sRGB; masks: importance, subject (r, g), order (b, as number / 255). `depth` 0..1: strength of the pictorial means of depth.
-Scene lookAt(const ColorImage& photo, const ColorImage& masks, const PaintSet& paints, float depth, const Style& style);
+Scene lookAt(const ColorImage& photo, const ColorImage& masks, const PaintSet& paints, float depth, const Style& style, const Plane& lamp = Plane());
 
 struct Pass {
   std::string name;
@@ -32,7 +34,7 @@ struct Pass {
   float finish = 0;            // places of less importance are left alone
   int rounds = 1;
   uint32_t pigments = 0;       // 0: all
-  enum Kind { opaque, value, glaze, light, draw, smooth } kind = opaque;
+  enum Kind { opaque, value, glaze, light, draw, smooth, scrape } kind = opaque;
   float background = 1;        // probability of a stroke in the background
   float sitter = 1;            // and on the sitter
   int layer = -1;              // only this thing, over all that is farther; -1: everything
@@ -63,17 +65,23 @@ class Painter {
   std::vector<Record> records;
   size_t tried = 0;
   float error() const;  // 3-norm of the Oklab distance to the target, weighted by importance
+  const Palette& palette() const { return palette_; }
   const std::map<uint64_t, Pile>& piles() const { return piles_; }
 
  private:
   struct Plan {
     bool good = false;
+    Palette::Spot spot, secondSpot, lightSpot;  // where the paint of the brush was taken
+    std::array<Mixture, kLoadSamples> taken, secondTaken, lightTaken;
+    double volume = 0, secondVolume = 0;  // m^3
+    int folds = 6;
     Stroke stroke[5];
     int candidates = 0;
     uint64_t pile = 0, light = 0, second = 0;  // light, second: the paints of a double-loaded brush, 0 if none
     Request request, lightRequest, secondRequest;
     Judge::Taste taste;
     int x0, y0, x1, y1;
+    std::vector<std::pair<size_t, Color>> changed;  // what is seen after the stroke
   };
   float promise(const Pass& pass, int cx, int cy, int cell) const;  // what a stroke in this cell may gain
   Plan plan(const Pass& pass, int passIndex, int cx, int cy, int cell, uint64_t seed) const;
@@ -86,6 +94,7 @@ class Painter {
   const Judge judge_;
   const Style style_;
   uint64_t seed_;
+  Palette palette_;
   int passes_ = 0;
   ColorImage seen_;   // the painting now, Oklab in even light
   ColorImage goal_;   // the target at the scale of the brush
@@ -99,9 +108,11 @@ class Painter {
   void layOut(const Pass& pass, float width);
   Image<uint8_t> zone_;
   ColorImage target_;  // the scene's target; on the finished background the painting itself
+  Plane ridges_;       // for scraping: how far dry paint stands above its neighbourhood, m
   ColorImage wish_;    // what strokes are judged by in this pass
   bool backgroundDone_ = false;
+  float lightsFrom_ = 0.70f;  // Oklab lightness from which thick lights are set
   ColorImage goalFor(const Pass& pass, float width) const;
   Plane texture_;     // strength of lightness texture finer than the brush
-  std::map<uint64_t, Pile> piles_;
+  std::map<uint64_t, Pile> piles_;  // recipes that are known, by colour
 };

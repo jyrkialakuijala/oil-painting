@@ -61,7 +61,7 @@ void shade(size_t q) {
     o[k] = s;
   }
   o[8] = (c.relief[q] + c.film[q] - R->median) * 1000;
-  o[9] = c.oil[q];
+  o[9] = c.film[q] > 1e-6f ? 0.8f : c.oil[q];  // wet paint shines, as in render.cpp
 }
 void changed(int x0, int y0, int x1, int y1) {
   R->x0 = std::min(R->x0, x0), R->y0 = std::min(R->y0, y0), R->x1 = std::max(R->x1, x1), R->y1 = std::max(R->y1, y1);
@@ -94,6 +94,7 @@ EXPORT int replayOpen(int shrink, const float* optics) {
   auto real = [&] { float v; take(&v, 4); return v; };
   auto seedOf = [&] { uint64_t v; take(&v, 8); return v; };
   if (uint32_t(word()) != kRecordingMagic) return -1;
+  if (word() != kBands || word() != kComponents || word() != kLoadSamples) return -1;
   auto r = std::make_unique<Replay>();
   const int w = word(), h = word();
   const float pixel = real();
@@ -104,6 +105,10 @@ EXPORT int replayOpen(int shrink, const float* optics) {
       strokes > 10000000)
     return -1;
   take(r->paints.K, sizeof r->paints.K), take(r->paints.S, sizeof r->paints.S);
+  auto sane = [](float v, float most) { return v >= 0 && v <= most; };  // false for NaN as well
+  for (int c = 0; c < kComponents; ++c)
+    for (int i = 0; i < kBands; ++i)
+      if (!sane(r->paints.K[c][i], 1e9f) || !sane(r->paints.S[c][i], 1e9f)) return -1;
   for (int i = 0; i < passes; ++i) {
     char name[32];
     r->wetPass.push_back(word() != 0), take(name, 32);
@@ -113,9 +118,16 @@ EXPORT int replayOpen(int shrink, const float* optics) {
     Step s;
     s.pass = word();
     const int tool = word(), flags = word(), points = word();
-    s.stroke.tool = Tool(tool), s.stroke.streaked = flags & 1, s.stroke.clean = flags & 2;
+    s.stroke.tool = Tool(tool), s.stroke.streaked = flags & 1, s.stroke.clean = flags & 2, s.stroke.scrape = flags & 4;
     s.stroke.width = real() * k, s.stroke.thickness = real(), s.stroke.reach = real() * k, s.stroke.seed = seedOf();
+    if (!sane(s.stroke.width, 4.f * std::max(w, h)) || !sane(s.stroke.thickness, 0.1f) || !sane(s.stroke.reach, 1e7f)) return -1;
     take(s.stroke.recipe.v, sizeof(Mixture)), take(s.stroke.second.v, sizeof(Mixture));
+    if (flags & 8) {
+      uint16_t v[kLoadSamples * kComponents];
+      take(v, sizeof v);
+      s.stroke.load.resize(kLoadSamples);
+      for (int j = 0; j < kLoadSamples * kComponents; ++j) s.stroke.load[size_t(j / kComponents)][j % kComponents] = v[j] / 65535.f;
+    }
     if (!good || tool < 0 || tool > 4 || points < 2 || points > 1000000 || s.pass < 0 || s.pass >= passes || (i && s.pass < r->steps.back().pass)) return -1;
     std::vector<Point> key;
     for (int j = 0;; j += kPointStep) {
@@ -167,8 +179,8 @@ EXPORT int replayAdvance(int strokes) {
       ++R->next, ++made;
       continue;
     }
-    c.settle(R->ended ? 2 : 12);
-    if (!R->wetPass[R->ended]) c.dry();
+    c.level(R->ended ? 2 : 12);
+    if (!R->wetPass[R->ended]) c.dry(R->ended == 0);
     ++R->ended, shadeAll();
     if (made) break;
   }

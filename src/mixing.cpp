@@ -2,7 +2,7 @@
 
 #include "rng.h"
 
-Mixer::Mixer(const PaintSet& p) : paints_(p) {
+Mixer::Mixer(const PaintSet& p, int most) : paints_(p), most_(most) {
   Rng rng(0x9a1e77e);
   const Spectrum grey = flatSpectrum(0.5f);
   auto add = [&](Mixture m) {
@@ -126,7 +126,7 @@ Pile Mixer::mix(const Request& r) const {
       if (p.error < result.error) result = p;
       if (result.error < 0.004f) break;
     }
-  // Keep the four main pigments by their effect on the colour, which is strength times share.
+  // Keep the main pigments by their effect on the colour, which is strength times share.
   std::vector<std::pair<float, int>> weight;
   for (int c = 0; c < paints_.count(); ++c) {
     if (result.recipe[c] <= 0) continue;
@@ -141,15 +141,14 @@ Pile Mixer::mix(const Request& r) const {
     weight.push_back({norm(colorOf(without, r) - result.got), c});
   }
   std::sort(weight.rbegin(), weight.rend());
-  if (weight.size() > 4) {
+  if (int(weight.size()) > most_) {
     uint32_t keep = 0;
     Mixture m{};
     float sum = 0;
-    for (int i = 0; i < 4; ++i) keep |= 1u << weight[i].second, sum += m[weight[i].second] = result.recipe[weight[i].second];
+    for (int i = 0; i < most_; ++i) keep |= 1u << weight[i].second, sum += m[weight[i].second] = result.recipe[weight[i].second];
     if (sum > 0) {
       for (int c = 0; c < kMedium; ++c) m[c] /= sum;
-      const Pile p = refine(m, r, keep, 25);
-      if (p.error < result.error + 0.006f) result = p;
+      result = refine(m, r, keep, 25);
     }
   }
   for (int c = 0; c < kMedium; ++c) result.recipe[c] *= 1 - r.medium;

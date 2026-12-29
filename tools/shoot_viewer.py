@@ -2,7 +2,7 @@
 """Pictures of viewer.html from a headless Chrome with WebGPU, as a check that it works.
 
 usage: shoot_viewer.py viewer.html PREFIX 'yaw=0.5&lamp=2' ['away=0.3' ...]"""
-import asyncio, base64, json, os, shutil, subprocess, sys, tempfile, time, urllib.request
+import asyncio, base64, json, os, shutil, subprocess, sys, tempfile, time, urllib.parse, urllib.request
 import websockets
 
 async def main():
@@ -50,17 +50,19 @@ async def main():
                 if "stroke=" in h:  # wait for the engine to paint that far
                     for _ in range(100):
                         r = (await call("Runtime.evaluate", expression="window.timeline ? JSON.stringify(timeline.state()) + document.getElementById('what').textContent : ''"))["result"].get("value", "")
-                        if '"waiting":false' in r and '"finished":false' in r:
+                        if '"waiting":false' in r:
                             break
                         await asyncio.sleep(0.2)
                     else:
                         ok = False
                     print(r)
+                    wanted = int(urllib.parse.parse_qs(h)["stroke"][0])
+                    ok &= json.loads(r[:r.index("}") + 1])["at"] == min(wanted, int((await call("Runtime.evaluate", expression="timeline.strokes"))["result"]["value"]))
                 if "play" in h:  # paint from the start for two seconds and see that it goes on
                     await call("Runtime.evaluate", expression="timeline.seek(0); timeline.play()")
                     await asyncio.sleep(2)
                     r = json.loads((await call("Runtime.evaluate", expression="JSON.stringify(timeline.state())"))["result"]["value"])
-                    ok &= r["at"] > 60
+                    ok &= r["at"] > 60 or bool(r["finished"])
                     print("playing", r)
                 shot = await call("Runtime.evaluate", expression="window.snapshot ? snapshot() : ''", awaitPromise=True)  # screenshots of the page miss the WebGPU canvas
                 problem = (await call("Runtime.evaluate", expression="(window.problems || []).join(' ; ')"))["result"].get("value", "")

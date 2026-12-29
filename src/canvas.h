@@ -13,6 +13,7 @@ struct Canvas {
   std::vector<Mixture> wet;     // wet film, thickness of each component, m
   std::vector<float> film;      // its total thickness, m
   std::vector<float> relief;    // height of the dry surface, m
+  std::vector<float> support;   // height of the primed support alone, m: no scraper goes below it
   std::vector<Spectrum> base;   // reflectance of all that is dry, inside the binder
   std::vector<float> oil;       // oil richness of the dry surface, 0 lean (matte) .. 1 fat (glossy)
 
@@ -26,6 +27,7 @@ struct Canvas {
   // Levelling of the wet paint: flow down the surface slope above the yield slope; oil makes it fluid.
   void settle(int steps);
   // The wet film dries: its light, with lateral scattering inside the film, goes to `base`, its body to `relief`.
-  void dry();
+  void level(int steps);     // settle for a time: `steps` steps of a pixel of 2e-4 m, more on a finer grid
+  void dry(bool solvent = false);
   double wetVolume() const;  // m^3
 };

@@ -1,11 +1,12 @@
 #include "canvas.h"
 
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 
 Canvas::Canvas(int w_, int h_, float pixel_, const PaintSet& p)
     : w(w_), h(h_), pixel(pixel_), paints(p), wet(size_t(w_) * h_), film(size_t(w_) * h_), relief(size_t(w_) * h_),
-      base(size_t(w_) * h_, flatSpectrum(0.95f)), oil(size_t(w_) * h_, 0.3f) {
+      support(size_t(w_) * h_, 0.f), base(size_t(w_) * h_, flatSpectrum(0.95f)), oil(size_t(w_) * h_, 0.3f) {
   for (Mixture& m : wet) m = Mixture{};
 }
 
@@ -56,6 +57,7 @@ void Canvas::prepareSupport(const std::string& kind, bool primed, uint64_t seed)
         s[i] = std::clamp(primed ? 0.955f - 0.05f * std::exp(-i / 2.5f) : raw, 0.02f, 0.97f);
       }
     }
+  support = relief;
 }
 
 void Canvas::settle(int steps) {
@@ -112,7 +114,13 @@ void Canvas::settle(int steps) {
   }
 }
 
-void Canvas::dry() {
+void Canvas::level(int steps) {
+  // A step moves paint by one pixel. The slope that drives it is in metres, so for the same distance in the same time the
+  // number of steps goes with 1 / pixel^2; `steps` is for a pixel of 2e-4 m.
+  settle(std::clamp(int(std::lround(steps * 4e-8 / (double(pixel) * pixel))), 1, 40 * steps));
+}
+
+void Canvas::dry(bool solvent) {
   // Light in the film spreads sideways by its diffusion length 1 / sqrt(K (K + 2 S)), at most about the depth of the
   // film. One explicit diffusion of the reflectance for each band, in `steps` stable steps.
   constexpr int steps = 3;
@@ -132,7 +140,7 @@ void Canvas::dry() {
       spread[q][i] = std::min(0.2f, length * length / (2 * steps));
     }
   }
-  std::vector<Spectrum> next(base.size());
+  std::vector<Spectrum>& next = base;  // its content is in r by now
   for (int step = 0; step < steps; ++step) {
 #pragma omp parallel for
     for (int y = 0; y < h; ++y)
@@ -156,6 +164,7 @@ void Canvas::dry() {
     }
     wet[q] = Mixture{};
     film[q] = 0;
+    if (solvent) oil[q] = 0.2f;  // thinned with solvent more than with oil: it stays lean
   }
 }
 

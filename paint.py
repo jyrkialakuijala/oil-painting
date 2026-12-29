@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Paint a photograph as an oil portrait.
 
-    ./paint.py photos/collins_large.jpg --crop bust --out out/collins
+    ./paint.py photos/webb.jpg --crop bust --out out/webb
 
 Finds the face and the sitter, decides where the finish goes, and runs the C++ painter. Lengths are in metres."""
-import argparse, os, subprocess, sys
+import argparse, glob, hashlib, io, json, os, shutil, subprocess, sys, time
 import cv2
 import numpy as np
 
@@ -13,16 +13,56 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 def find_face(bgr):
     """The largest face as (box, five landmarks) in pixels, or None. Landmarks: eyes, nose tip, corners of the mouth."""
+    model = os.path.join(HERE, "models", "face_detection_yunet_2023mar.onnx")
+    if not os.path.exists(model):
+        print("no face model (make models)")
+        return None
     h, w = bgr.shape[:2]
     scale = 640 / max(h, w)
     small = cv2.resize(bgr, (round(w * scale), round(h * scale)), interpolation=cv2.INTER_AREA)
-    model = os.path.join(HERE, "models", "face_detection_yunet_2023mar.onnx")
     detector = cv2.FaceDetectorYN.create(model, "", (small.shape[1], small.shape[0]), 0.6)
     faces = detector.detect(small)[1]
     if faces is None:
         return None
+    if len(faces) > 1:
+        print(f"{len(faces)} faces found: the largest one is the sitter, there is only one")
     f = max(faces, key=lambda r: r[2] * r[3]) / scale
     return f[:4], f[4:14].reshape(5, 2)
+
+
+def read_photo(path):
+    """The photograph as encoded sRGB; phones and cameras also write Display P3 or Adobe RGB, with a profile."""
+    bgr = cv2.imread(path, cv2.IMREAD_COLOR)
+    if bgr is None:
+        sys.exit(f"paint.py: cannot read {path}")
+    try:
+        from PIL import Image, ImageCms
+        with Image.open(path) as im:
+            profile = im.info.get("icc_profile")
+        if profile:
+            source = ImageCms.ImageCmsProfile(io.BytesIO(profile))
+            name = ImageCms.getProfileDescription(source).strip()
+            if "srgb" not in name.lower() and source.profile.xcolor_space.strip() == "RGB":
+                print(f"colours converted to sRGB from {name}")
+                rgb = ImageCms.profileToProfile(Image.fromarray(bgr[..., ::-1]), source, ImageCms.createProfile("sRGB"))
+                bgr = np.asarray(rgb)[..., ::-1].copy()
+    except ImportError:
+        print("no Pillow: the photograph is taken for sRGB")
+    except Exception as e:  # an unreadable profile must not stop the work
+        print(f"the colour profile cannot be used, the photograph is taken for sRGB: {e}")
+    return bgr
+
+
+def note_run(out, o):
+    """run.json: what is needed to make the same painting again."""
+    def digest(p):
+        return hashlib.sha256(open(p, "rb").read()).hexdigest() if os.path.exists(p) else None
+    git = subprocess.run(["git", "-C", HERE, "describe", "--always", "--dirty"], capture_output=True, text=True).stdout.strip()
+    note = dict(options=vars(o), photo=os.path.abspath(o.photo), photo_sha256=digest(o.photo), version=git, opencv=cv2.__version__,
+                started=time.strftime("%Y-%m-%dT%H:%M:%S%z"), pigments_sha256=digest(os.path.join(HERE, "data", "pigments.csv")),
+                models={os.path.basename(p): digest(p) for p in sorted(glob.glob(os.path.join(HERE, "models", "*.onnx")))})
+    with open(os.path.join(out, "run.json"), "w") as f:
+        json.dump(note, f, indent=1)
 
 
 def crop_to(bgr, face, kind):
@@ -133,6 +173,44 @@ def painting_order(near, subject, things=3):
     return np.where(inside, np.maximum(small, 1), 0).astype(np.uint8)
 
 
+def lamp_map(near, subject, face, bgr):
+    """How much light of one lamp, high at one side, each place gets (0..1): the sitter by the form of the depth map; the
+    background behind the head a glow on the side away from the lamp. The lamp is on the side that is lighter already."""
+    h, w = subject.shape
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    x, y, fw, fh = face[0]
+    grey = cv2.GaussianBlur(cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY).astype(np.float32), (0, 0), 0.1 * fw)
+    row = grey[int(np.clip(y + 0.55 * fh, 0, h - 1))]
+    left, right = (float(row[int(np.clip(x + t * fw, 0, w - 1))]) for t in (0.25, 0.75))
+    side = 1 if right > 1.08 * left else -1
+    glow = np.exp(-0.5 * (((xx - x - fw * (0.5 - 1.1 * side)) / (1.1 * fw)) ** 2 + ((yy - y - 0.55 * fh) / (1.2 * fh)) ** 2))
+    if near is None:
+        return glow
+    # Normals of the depth within the sitter only. Spectacles and single hairs are not form: closed by a median first.
+    inside = (subject > 0.5).astype(np.float32)
+    k = 256 / h
+    small = cv2.resize(near, None, fx=k, fy=k, interpolation=cv2.INTER_AREA)
+    small = cv2.medianBlur((small * 65535).astype(np.uint16), 5).astype(np.float32) / 65535
+    z, m = cv2.resize(small, (w, h), interpolation=cv2.INTER_CUBIC), cv2.erode(inside, np.ones((5, 5)))
+    def within(v, s):
+        return cv2.GaussianBlur(v * m, (0, 0), s) / (cv2.GaussianBlur(m, (0, 0), s) + 1e-3)
+    # The scale of the depth is not known: the slopes over the face are given the spread of an ellipsoid of its size.
+    light = np.zeros((h, w), np.float32)
+    lamp = np.array([0.66 * side, -0.46, 0.60])
+    for s, share in ((0.035 * fw, 0.45), (0.09 * fw, 0.55)):
+        zs = within(z, s)
+        gx, gy = cv2.Sobel(zs, cv2.CV_32F, 1, 0, scale=1 / 8), cv2.Sobel(zs, cv2.CV_32F, 0, 1, scale=1 / 8)
+        d = ((xx - x - fw / 2) / fw) ** 2 + ((yy - y - 0.45 * fh) / fh) ** 2 < 0.13
+        scale = 0.62 / (np.sqrt(np.mean(gx[d] ** 2 + gy[d] ** 2)) + 1e-9)
+        gx, gy = -gx * scale, -gy * scale
+        n = np.sqrt(gx ** 2 + gy ** 2 + 1)
+        light += share * np.clip(0.12 + 0.88 * (gx * lamp[0] + gy * lamp[1] + lamp[2]) / n, 0, 1)
+    light = within(light, 0.02 * fw)
+    # It falls off downwards: the hands and the coat get less than the face.
+    light *= np.clip(1.08 - 0.42 * np.clip((yy - y - 0.8 * fh) / (1.8 * fh), 0, 1), 0, 1)
+    return np.where(inside > 0, light, glow).clip(0, 1)
+
+
 def importance_map(shape, face, subject):
     """Finish: features most, then the face, then the sitter; the background stays loose."""
     h, w = shape
@@ -166,8 +244,8 @@ def main():
     a.add_argument("--palette", choices=["auto", "full", "earth", "zorn", "rembrandt", "vermeer"], default="auto", help="auto: by style")
     a.add_argument("--knife", choices=["none", "background", "all"], default="background")
     a.add_argument("--strokes", type=int, default=10000, help="how many brush strokes are paid for")
-    a.add_argument("--depth", type=float, default=0.6, help="0..1: quiet cool background, warm lights, darker corners")
-    a.add_argument("--varnish", type=float, default=0.35, help="0 none .. 1 full gloss, in the still pictures")
+    a.add_argument("--depth", type=float, default=0.6, help="0..1: aerial perspective: quiet cool blurred background, warm lights, darker corners (0 also turns off the blur of --abstraction)")
+    a.add_argument("--varnish", type=float, default=-1, help="0 none .. 1 full gloss, in the still pictures (default: by style)")
     a.add_argument("--seed", type=int, default=1)
     a.add_argument("--stages", action="store_true", help="save a picture after each pass")
     a.add_argument("--film", type=int, default=0, metavar="N", help="a film of the work, a frame for each N small strokes or 1 %% of painted area")
@@ -175,22 +253,26 @@ def main():
     a.add_argument("--freedom", type=float, default=-1, help="0..1: the photograph rules .. it is only a guideline (default: by style)")
     a.add_argument("--abstraction", type=float, default=-1, help="0..1: how freely the background is painted (default: by style)")
     a.add_argument("--eye", type=float, default=0.1, help="weight of the layered (butteraugli-like) judge of each stroke; 0: colour only")
+    a.add_argument("--goal", action="store_true", help="only make the goal, target.png, and stop")
     a.add_argument("--no-viewer", action="store_true", help="do not make viewer.html")
     o = a.parse_args()
-    bgr = cv2.imread(o.photo, cv2.IMREAD_COLOR)
-    if bgr is None:
-        sys.exit(f"paint.py: cannot read {o.photo}")
+    if o.film and not shutil.which("ffmpeg"):
+        sys.exit("paint.py: --film needs ffmpeg")
+    if not 0 <= o.depth <= 1:
+        a.error("--depth goes from 0 to 1")
+    started = time.time()
+    bgr = read_photo(o.photo)
     face = find_face(bgr)
     if face is None:
         print("no face found: the finish goes to the middle of the picture, and there is no crop")
     out = o.out or os.path.join(HERE, "out", os.path.splitext(os.path.basename(o.photo))[0])
     os.makedirs(os.path.join(out, "stages"), exist_ok=True)
-    if o.film:
-        frames = os.path.join(out, "frames")
-        os.makedirs(frames, exist_ok=True)
-        for f in os.listdir(frames):
-            if f.endswith(".png"):
-                os.remove(os.path.join(frames, f))
+    # Nothing of an earlier painting may pass for a part of this one.
+    os.makedirs(os.path.join(out, "frames"), exist_ok=True)
+    for f in glob.glob(os.path.join(glob.escape(out), "stages", "*.png")) + glob.glob(os.path.join(glob.escape(out), "frames", "*.png")) + [os.path.join(out, "film.mp4")]:
+        if os.path.exists(f):
+            os.remove(f)
+    note_run(out, o)
     bgr, (dx, dy) = crop_to(bgr, face, o.crop)
     s = o.rows / bgr.shape[0]
     size = (round(bgr.shape[1] * s), o.rows)
@@ -214,19 +296,24 @@ def main():
     order = painting_order(near, subject)
     print(f"things from far to near, share of the picture: {np.round(np.bincount(order.ravel()) / order.size, 2).tolist()}")
     masks = np.stack([order / 255, subject, importance_map(subject.shape, face, subject)], -1)  # b, g, r
+    if face is not None:
+        cv2.imwrite(os.path.join(out, "light.png"), cv2.cvtColor(np.round(lamp_map(near, subject, face, bgr) * 255).astype(np.uint8), cv2.COLOR_GRAY2BGR))
     cv2.imwrite(os.path.join(out, "photo.png"), bgr)
     cv2.imwrite(os.path.join(out, "masks.png"), np.round(masks * 255).astype(np.uint8))
-    subprocess.run([os.path.join(HERE, "build", "oilpaint"), "--photo", f"{out}/photo.png", "--masks", f"{out}/masks.png", "--out", out,
+    subprocess.run([os.path.join(HERE, "build", "oilpaint"), "--photo", f"{out}/photo.png", "--masks", f"{out}/masks.png", "--light", f"{out}/light.png" if face is not None else "", "--out", out,
                     "--data", os.path.join(HERE, "data", "pigments.csv"), "--support", o.support, "--primed", "0" if o.raw else "1",
                     "--palette", o.palette, "--knife", o.knife, "--height", str(o.height), "--strokes", str(o.strokes),
                     "--depth", str(o.depth), "--varnish", str(o.varnish), "--seed", str(o.seed),
-                    "--eye", str(o.eye), "--style", o.style, "--freedom", str(o.freedom), "--abstraction", str(o.abstraction), "--stages", str(int(o.stages)), "--frames", str(o.film)], check=True)
+                    "--eye", str(o.eye), "--style", o.style, "--freedom", str(o.freedom), "--abstraction", str(o.abstraction), "--stages", str(int(o.stages)), "--frames", str(o.film), "--goal", str(int(o.goal))], check=True)
+    if o.goal:
+        return print(f"goal: {out}/target.png")
     if o.film:
         subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-framerate", "30", "-i", f"{out}/frames/%05d.png",
                         "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2,tpad=stop_mode=clone:stop_duration=3", "-pix_fmt", "yuv420p", "-crf", "18", f"{out}/film.mp4"], check=True)
     if not o.no_viewer:
         subprocess.run([sys.executable, os.path.join(HERE, "tools", "make_viewer.py"), out], check=True)
-    print(f"painting: {out}/painting.png")
+        subprocess.run([sys.executable, os.path.join(HERE, "tools", "make_viewer.py"), out, "--rows", "1000", "--palette"], check=True)
+    print(f"painting: {out}/painting.png, {time.time() - started:.0f} s")
 
 
 if __name__ == "__main__":

@@ -43,11 +43,52 @@ inline float smooth(float a, float b, float x) {
   x = std::clamp((x - a) / (b - a), 0.f, 1.f);
   return x * x * (3 - 2 * x);
 }
+
+// Scraping: a stiff straight blade, led at a level a little below the mean of what lies under it, shaves off what stands
+// higher. The furrows stay as they are, and the support is not cut. The colour does not change: the paint is the same below.
+double scrape(Canvas& canvas, const Stroke& s, Undo& undo) {
+  const int stations = int(s.path.size()), n = std::max(2, int(s.width / 0.6f + 0.5f));
+  float nx = 0, ny = 0, level = 0;
+  double removed = 0;
+  for (int k = 0; k < stations; ++k) {
+    const Point a = s.path[std::max(0, k - 3)], b = s.path[std::min(stations - 1, k + 3)];
+    const float dx = b.x - a.x, dy = b.y - a.y, len = std::hypot(dx, dy);
+    if (len > 1e-4f) nx = -dy / len, ny = dx / len;
+    auto place = [&](int i, size_t& q) {
+      const float u = (float(i) / (n - 1) - 0.5f) * s.width;
+      const int x = int(std::floor(s.path[k].x + nx * u + 0.5f)), y = int(std::floor(s.path[k].y + ny * u + 0.5f));
+      if (x < 0 || y < 0 || x >= canvas.w || y >= canvas.h) return false;
+      q = canvas.index(x, y);
+      return true;
+    };
+    double sum = 0, square = 0;
+    int m = 0;
+    size_t q;
+    for (int i = 0; i < n; ++i)
+      if (place(i, q)) sum += canvas.relief[q], square += double(canvas.relief[q]) * canvas.relief[q], ++m;
+    if (!m) continue;
+    const double mean = sum / m, deviation = std::sqrt(std::max(0., square / m - mean * mean));
+    const float want = float(mean - std::min(0.2 * deviation, double(s.thickness)));
+    level = k ? level + 0.1f * (want - level) : want;  // the hand leads the blade evenly
+    for (int i = 0; i < n; ++i) {
+      if (!place(i, q)) continue;
+      // The blade is a little bowed, and it is set down and lifted gently: its strips have no steps at their borders.
+      const float u = std::fabs(2.f * i / (n - 1) - 1), t = std::fabs(2.f * k / (stations - 1) - 1);
+      const float lift = 3 * s.thickness * std::max(smooth(0.5f, 1.f, u), smooth(0.7f, 1.f, t));
+      const float over = canvas.relief[q] - std::max(level + lift, canvas.support[q] + 1e-5f);
+      if (over <= 1e-6f) continue;
+      undo.touch(canvas, q);
+      canvas.relief[q] -= 0.9f * over, removed += 0.9f * over;
+    }
+  }
+  return -removed;
+}
 }  // namespace
 
 double apply(Canvas& canvas, const Stroke& s, Undo& undo) {
   const int stations = int(s.path.size());
   if (stations < 2) return 0;
+  if (s.scrape) return scrape(canvas, s, undo);
   const bool knife = s.tool == Tool::knife, soft = s.tool == Tool::soft, round = s.tool == Tool::round;
   const int n = std::max(2, int(s.width / 0.6f + 0.5f));
   Rng rng(s.seed);
@@ -65,9 +106,16 @@ double apply(Canvas& canvas, const Stroke& s, Undo& undo) {
     Tuft& t = tufts[i];
     t.strength = std::clamp(1 + uneven * load[i], 0.15f, 2.2f);
     float sum = 0;
+    // Paint from the palette brings its own streaks; without it, noise stands for paint that was not mixed to the end.
+    Mixture own = s.recipe;
+    if (!s.load.empty()) {
+      const float at = float(i) / (n - 1) * (s.load.size() - 1);
+      const size_t a = std::min(size_t(at), s.load.size() - 1), b = std::min(a + 1, s.load.size() - 1);
+      for (int c = 0; c < kComponents; ++c) own[c] = s.load[a][c] + (at - a) * (s.load[b][c] - s.load[a][c]);
+    }
     for (int c = 0; c < kComponents; ++c) {
       const float a = s.streaked ? smooth(-0.6f, 0.6f, streak[i]) : 1.f;
-      sum += t.part[c] = (s.recipe[c] * a + s.second[c] * (1 - a)) * std::exp(lean[c] * tone[i]);
+      sum += t.part[c] = (own[c] * a + s.second[c] * (1 - a)) * (s.load.empty() ? std::exp(lean[c] * tone[i]) : 1.f);
     }
     for (int c = 0; c < kComponents; ++c) t.part[c] = sum > 0 ? t.part[c] / sum : (c == kMedium);
     t.volume = s.clean ? 0 : s.thickness * t.strength * s.reach;
@@ -104,7 +152,7 @@ double apply(Canvas& canvas, const Stroke& s, Undo& undo) {
     if (s.clean && !knife) {
       // The hairs of a soft smoothing brush lie across many furrows: they follow the mean height beside them, and paint
       // goes from hair to hair.
-      const int r = std::max(2, int(4 / 0.6f));  // tufts to each side, 4 pixels
+      const int r = std::clamp(int(8e-4f / (0.6f * canvas.pixel)), 2, std::max(2, n / 4));  // tufts to each side: 8e-4 m
       sums.assign(n + 1, 0);
       for (int i = 0; i < n; ++i) {
         const float u = 2.f * i / (n - 1) - 1;

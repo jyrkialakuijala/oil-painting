@@ -105,8 +105,10 @@ void Judge::look(View& v, const Taste& taste, const ColorImage& goal, const Colo
       float light = 0;
       for (int b = 0; b < v.step; ++b)
         for (int a = 0; a < v.step; ++a) {
-          const int x = std::clamp(v.x0 + i * v.step + a, 0, goal.w - 1), y = std::clamp(v.y0 + j * v.step + b, 0, goal.h - 1);
+          const int px = v.x0 + i * v.step + a, py = v.y0 + j * v.step + b;
+          const int x = std::clamp(px, 0, goal.w - 1), y = std::clamp(py, 0, goal.h - 1);
           light += goal.at(x, y).x;
+          if (x != px || y != py) continue;  // beside the canvas there is no error, before the stroke or after it
           if (!v.order || v.order->at(x, y) <= v.layer) d = d + seen.at(x, y) - goal.at(x, y);
         }
       const int p = j * N + i;

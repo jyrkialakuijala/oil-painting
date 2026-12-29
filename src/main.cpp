@@ -12,9 +12,9 @@
 namespace {
 struct Options {
   std::map<std::string, std::string> v = {
-      {"photo", ""},      {"masks", ""},   {"out", "out"},     {"data", "data/pigments.csv"}, {"support", "linen"},
+      {"photo", ""},      {"masks", ""}, {"light", ""},   {"out", "out"},     {"data", "data/pigments.csv"}, {"support", "linen"},
       {"primed", "1"},    {"palette", "auto"}, {"knife", "background"}, {"height", "0.4"},    {"strokes", "10000"},
-      {"depth", "0.6"},   {"seed", "1"},   {"varnish", "0.35"}, {"stages", "0"},              {"frames", "0"}, {"reduce", "1"}, {"eye", "0.1"}, {"patience", "0.05"}, {"lamp", "0.5"}, {"style", "classical"}, {"freedom", "-1"}, {"abstraction", "-1"}};
+      {"depth", "0.6"},   {"seed", "1"},   {"varnish", "-1"}, {"stages", "0"},              {"frames", "0"}, {"reduce", "1"}, {"eye", "0.1"}, {"patience", "0.05"}, {"lamp", "0.5"}, {"goal", "0"}, {"style", "classical"}, {"freedom", "-1"}, {"abstraction", "-1"}};
   const std::string& operator[](const std::string& k) const { return v.at(k); }
   float number(const std::string& k) const { return std::stof(v.at(k)); }
 };
@@ -34,13 +34,21 @@ template <class T>
 void write(std::ofstream& f, const T* d, size_t n) {
   f.write(reinterpret_cast<const char*>(d), std::streamsize(n * sizeof(T)));
 }
+// For the WebGPU viewer: size, then height (m), oil, and the reflectance of the dry paint in 16 bands.
+void saveObject(const std::string& path, const Canvas& canvas) {
+  std::ofstream f(path, std::ios::binary);
+  const float head[4] = {float(canvas.w), float(canvas.h), canvas.pixel, float(kBands)};
+  write(f, head, 4), write(f, canvas.relief.data(), canvas.relief.size()), write(f, canvas.oil.data(), canvas.oil.size());
+  write(f, canvas.base[0].v, canvas.base.size() * kBands);
+  if (!f) throw std::runtime_error("cannot write " + path);
+}
 void saveRecording(const std::string& path, const Painter& painter, const Canvas& canvas, const std::vector<Pass>& layers,
                    const std::string& support, bool primed, uint64_t seed) {
   std::ofstream f(path, std::ios::binary);
   auto word = [&](int32_t v) { write(f, &v, 1); };
   int kind = 0;
   while (kind < 2 && support != kSupports[kind]) ++kind;
-  word(int32_t(kRecordingMagic)), word(canvas.w), word(canvas.h), write(f, &canvas.pixel, 1), word(kind), word(primed), write(f, &seed, 1);
+  word(int32_t(kRecordingMagic)), word(kBands), word(kComponents), word(kLoadSamples), word(canvas.w), word(canvas.h), write(f, &canvas.pixel, 1), word(kind), word(primed), write(f, &seed, 1);
   word(int32_t(layers.size() + 1)), word(int32_t(painter.records.size()));
   write(f, canvas.paints.K, kComponents), write(f, canvas.paints.S, kComponents);
   for (size_t i = 0; i <= layers.size(); ++i) {  // pass 0 is the toned ground
@@ -51,8 +59,13 @@ void saveRecording(const std::string& path, const Painter& painter, const Canvas
   for (const auto& r : painter.records) {
     const Stroke& s = r.stroke;
     const int n = int(s.path.size());
-    word(r.pass), word(int(s.tool)), word(s.streaked | s.clean << 1), word(n);
+    word(r.pass), word(int(s.tool)), word(s.streaked | s.clean << 1 | s.scrape << 2 | !s.load.empty() << 3), word(n);
     write(f, &s.width, 1), write(f, &s.thickness, 1), write(f, &s.reach, 1), write(f, &s.seed, 1), write(f, s.recipe.v, kComponents), write(f, s.second.v, kComponents);
+    for (const Mixture& m : s.load)
+      for (float v : m.v) {
+        const uint16_t u = uint16_t(std::lround(std::clamp(v, 0.f, 1.f) * 65535));
+        write(f, &u, 1);
+      }
     for (int j = 0;; j += kPointStep) {
       const Point p = s.path[size_t(std::min(j, n - 1))];
       const int16_t v[2] = {int16_t(std::clamp(std::lround(p.x * kPointScale), -32768L, 32767L)), int16_t(std::clamp(std::lround(p.y * kPointScale), -32768L, 32767L))};
@@ -73,6 +86,7 @@ int main(int argc, char** argv) try {
   }
   const ColorImage photo = readPng(o["photo"]), masks = readPng(o["masks"]);
   if (photo.w != masks.w || photo.h != masks.h) throw std::runtime_error("the photo and the masks differ in size");
+  if (std::max(photo.w, photo.h) > 32767 / int(kPointScale)) throw std::runtime_error("the recording of the strokes holds at most 4095 points along a side");
   const uint64_t seed = std::stoull(o["seed"]);
   Style style = styleByName(o["style"]);
   if (o.number("freedom") >= 0) style.freedom = std::min(1.f, o.number("freedom"));
@@ -84,7 +98,14 @@ int main(int argc, char** argv) try {
   canvas.prepareSupport(o["support"], primed, seed + 100);
   std::printf("canvas %d x %d, %.3f m x %.3f m, %s%s, palette %s\n", canvas.w, canvas.h, canvas.w * canvas.pixel,
               canvas.h * canvas.pixel, o["support"].c_str(), primed ? ", primed" : ", raw", palette.c_str());
-  const Scene scene = lookAt(photo, masks, paints, o.number("depth"), style);
+  Plane lamp;
+  if (!o["light"].empty()) {
+    const ColorImage l = readPng(o["light"]);
+    if (l.w != photo.w || l.h != photo.h) throw std::runtime_error("the photo and the map of the light differ in size");
+    lamp = Plane(l.w, l.h);
+    for (size_t i = 0; i < l.d.size(); ++i) lamp.d[i] = l.d[i].x;
+  }
+  const Scene scene = lookAt(photo, masks, paints, o.number("depth"), style, lamp);
   const std::string out = o["out"];
   {
     ColorImage t(photo.w, photo.h);
@@ -94,22 +115,35 @@ int main(int argc, char** argv) try {
     }
     writePng(out + "/target.png", t);
   }
-  const Mixer mixer(paints);
+  if (o["goal"] != "0") return 0;
+  const Mixer mixer(paints, style.tubes);
   Painter painter(canvas, scene, mixer, style, seed);
   Light light;
   light.varnish = 0;
   const int shrink = std::max(1, int(o.number("reduce")));
   const bool stages = o["stages"] != "0";
   painter.eye = o.number("eye");
-  painter.patience = o.number("patience");
+  painter.patience = std::clamp(o.number("patience"), 0.f, 0.49f);  // from 0.5 on no brush would start
   painter.lamp = o.number("lamp");
   painter.every = size_t(o.number("frames"));
   int stage = 0, frame = 0;
+  const Canvas wood = Palette::emptyBoard(paints, seed + 5);
   painter.watch = [&](const std::string&, size_t) {
     char name[64];
     if (painter.every) {
       std::snprintf(name, sizeof name, "/frames/%05d.png", frame++);
-      writePng(out + name, reduce(render(canvas, light), std::max(1, canvas.h / 1000)));
+      // The painting and beside it the palette.
+      const ColorImage left = reduce(render(canvas, light), std::max(1, canvas.h / 1000));
+      Canvas board = wood;
+      painter.palette().draw(board);
+      const ColorImage right = render(board, light);
+      ColorImage both((left.w + 16 + right.w + 1) & ~1, (std::max(left.h, right.h) + 1) & ~1, Color{0.14f, 0.137f, 0.122f});
+      for (int y = 0; y < both.h; ++y)
+        for (int x = 0; x < both.w; ++x) {
+          if (x < left.w && y < left.h) both.at(x, y) = left.at(x, y);
+          else if (x >= left.w + 16 && x - left.w - 16 < right.w && y < right.h) both.at(x, y) = right.at(x - left.w - 16, y);
+        }
+      writePng(out + name, both);
     }
   };
   auto saveStage = [&](const std::string& pass) {
@@ -123,7 +157,11 @@ int main(int argc, char** argv) try {
   };
   const float* g = style.ground;
   if (primed)
-    painter.tone({{"Raw Umber", g[0]}, {"Burnt Sienna", g[1]}, {"Yellow Ochre", g[2]}, {"Titanium White", g[3]}}, style.groundThickness, 0.6f);
+    {
+    // Without umber or sienna on the palette the ground is mixed from black, red and ochre.
+    const float u = paints.find("Raw Umber") < 0 ? g[0] : 0.f, s = paints.find("Burnt Sienna") < 0 ? g[1] : 0.f;
+    painter.tone({{"Carbon Black", 0.25f * u}, {"Yellow Ochre", 0.75f * u + 0.7f * s}, {"Pyrrole Red", 0.3f * s}, {"Raw Umber", g[0]}, {"Burnt Sienna", g[1]}, {"Yellow Ochre", g[2]}, {"Titanium White", g[3]}, {"Lead White", g[3]}}, style.groundThickness, 0.6f);
+  }
   saveStage("toned ground");
   // Payment is by the stroke. What a layer does not need goes on to the later ones.
   const std::vector<Pass> layers = painter.layers(o["knife"]);
@@ -147,7 +185,7 @@ int main(int argc, char** argv) try {
     }
     writePng(out + "/flat.png", flat);
   }
-  light.varnish = o.number("varnish");
+  light.varnish = o.number("varnish") >= 0 ? std::min(1.f, o.number("varnish")) : style.varnish;
   writePng(out + "/painting.png", reduce(render(canvas, light), shrink));
   Light raking = light;
   raking.elevation = 0.25f, raking.ambient = 0.15f;
@@ -159,6 +197,7 @@ int main(int argc, char** argv) try {
   const float lo = sorted[sorted.size() / 1000], hi = sorted[sorted.size() - 1 - sorted.size() / 1000];
   writePng16(out + "/height.png", z, lo, hi);
   std::printf("relief: %.2e m .. %.2e m (0.1 %% .. 99.9 %%)\n", lo, hi);
+  std::ofstream(out + "/height.csv") << "black_m,white_m\n" << lo << ',' << hi << '\n';  // the scale of height.png
   savePiles(out + "/piles.csv", painter, paints);
   saveRecording(out + "/strokes.bin", painter, canvas, layers, o["support"], primed, seed);
   {
@@ -167,19 +206,27 @@ int main(int argc, char** argv) try {
     static const char* tools[] = {"flat", "filbert", "round", "soft", "knife"};
     for (size_t i = 0; i < painter.records.size(); ++i) {
       const auto& r = painter.records[i];
-      f << i << ',' << r.pass << ',' << (r.stroke.clean ? "clean " : r.stroke.streaked ? "streaked " : "") << tools[int(r.stroke.tool)] << ',' << r.stroke.width * canvas.pixel << ','
+      f << i << ',' << r.pass << ',' << (r.stroke.scrape ? "scraping " : r.stroke.clean ? "clean " : r.stroke.streaked ? "streaked " : "") << tools[int(r.stroke.tool)] << ',' << r.stroke.width * canvas.pixel << ','
         << r.stroke.thickness << ',' << r.stroke.recipe[kMedium] << ',' << 0.5f * r.stroke.path.size() * canvas.pixel << ',' << r.stroke.path[0].x * canvas.pixel << ','
         << r.stroke.path[0].y * canvas.pixel << '\n';
     }
   }
-  {  // for the WebGPU viewer: size, then height (m), oil, and the reflectance of the dry paint in 16 bands
-    std::ofstream f(out + "/object.bin", std::ios::binary);
-    const float head[4] = {float(canvas.w), float(canvas.h), canvas.pixel, float(kBands)};
-    write(f, head, 4), write(f, canvas.relief.data(), canvas.relief.size()), write(f, canvas.oil.data(), canvas.oil.size());
-    write(f, canvas.base[0].v, canvas.base.size() * kBands);
-    if (!f) throw std::runtime_error("cannot write " + out + "/object.bin");
+  {  // the palette at the end of the work: a picture, and what each tube gave
+    Canvas board = wood;
+    const Palette& palette = painter.palette();
+    palette.draw(board);
+    writePng(out + "/palette.png", render(board, light));
+    saveObject(out + "/palette.bin", board);
+    std::ofstream f(out + "/paint_used.csv");
+    f << "tube,from_tube_m3,on_brushes_m3,scraped_off_m3,on_palette_m3\n";
+    const Mixture rest = palette.onBoard();
+    for (int c = 0; c < kComponents; ++c)
+      if (c < paints.count() || c == kMedium)
+        f << (c == kMedium ? "oil" : paints.names[size_t(c)]) << ',' << palette.fromTubes[c] << ',' << palette.onBrushes[c] << ',' << palette.scrapedOff[c] << ',' << rest[c] << '\n';
+    std::printf("palette: %zu piles mixed, %zu times paint added to a pile, %zu squeezes of the tubes\n", palette.mixed, palette.topped, palette.squeezed);
   }
-  std::printf("%zu strokes kept of %zu tried, %zu piles mixed, error %.4f\n", painter.records.size(), painter.tried,
+  saveObject(out + "/object.bin", canvas);
+  std::printf("%zu strokes kept of %zu tried, %zu recipes, error %.4f\n", painter.records.size(), painter.tried,
               painter.piles().size(), painter.error());
 } catch (const std::exception& e) {
   std::fprintf(stderr, "oilpaint: %s\n", e.what());
