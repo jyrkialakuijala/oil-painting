@@ -14,7 +14,7 @@ struct Options {
   std::map<std::string, std::string> v = {
       {"photo", ""},      {"masks", ""}, {"light", ""},   {"out", "out"},     {"data", "data/pigments.csv"}, {"support", "linen"},
       {"primed", "1"},    {"palette", "auto"}, {"knife", "background"}, {"height", "0.4"},    {"strokes", "10000"},
-      {"depth", "0.6"},   {"seed", "1"},   {"varnish", "-1"}, {"stages", "0"},              {"frames", "0"}, {"reduce", "1"}, {"eye", "0.1"}, {"patience", "0.05"}, {"lamp", "0.5"}, {"goal", "0"}, {"style", "classical"}, {"freedom", "-1"}, {"abstraction", "-1"}};
+      {"depth", "0.6"},   {"seed", "1"},   {"varnish", "-1"}, {"stages", "0"},              {"frames", "0"}, {"reduce", "1"}, {"eye", "0.1"}, {"patience", "0.05"}, {"lamp", "0.5"}, {"goal", "0"}, {"scales", "1"}, {"style", "classical"}, {"freedom", "-1"}, {"abstraction", "-1"}};
   const std::string& operator[](const std::string& k) const { return v.at(k); }
   float number(const std::string& k) const { return std::stof(v.at(k)); }
 };
@@ -164,13 +164,15 @@ int main(int argc, char** argv) try {
   }
   saveStage("toned ground");
   // Payment is by the stroke. What a layer does not need goes on to the later ones.
-  const std::vector<Pass> layers = painter.layers(o["knife"]);
+  std::vector<Pass> layers = painter.layers(o["knife"]);
   const size_t before = painter.records.size();
   const size_t paid = size_t(std::max(1.f, o.number("strokes")));
   float shares = 0;
   for (const Pass& p : layers) shares += p.share;
-  for (const Pass& p : layers) {
+  for (size_t i = 0; i < layers.size(); ++i) {
     const size_t made = painter.records.size() - before;
+    if (o["scales"] != "0") painter.decide(layers, i, paid - std::min(paid, made));
+    const Pass& p = layers[i];
     painter.run(p, size_t(double(paid - std::min(paid, made)) * std::min(1.f, p.share / shares) + 0.5));
     shares -= p.share;
     saveStage(p.name);

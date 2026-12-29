@@ -9,6 +9,7 @@
 #include "painter.h"
 #include "palette.h"
 #include "rng.h"
+#include "scales.h"
 #include "tools.h"
 
 static int failed = 0;
@@ -273,7 +274,10 @@ int main(int argc, char** argv) {
       std::vector<Spectrum> base;
       std::vector<float> height;
       bool order = true;
-      for (const Pass& p : painter.layers("background")) {
+      std::vector<Pass> passes = painter.layers("background");
+      for (size_t next = 0; next < passes.size(); ++next) {
+        painter.decide(passes, next, 60 * (passes.size() - next));
+        const Pass& p = passes[next];
         if (volumeOf(small) == 0) oil = small.oil;
         const float before = painter.error();
         const bool later = p.layer > 0 || (p.layer < 0 && p.kind != Pass::value && p.kind != Pass::draw);
@@ -330,6 +334,42 @@ int main(int argc, char** argv) {
     for (size_t q = 0; q < colours[0].size(); ++q)
       for (int i = 0; i < kBands; ++i) same &= colours[0][q][i] == colours[1][q][i];
     check(same, "the same seed gives the same relief, colours and strokes with 1 and 3 threads");
+  }
+  {  // goals by scale: a thin dark line (a spectacle frame) on skin, beside a large dark form
+    const int w = 200, h = 160;
+    const Color skin{0.75f, 0.03f, 0.05f}, dark{0.2f, 0, 0}, sky{0.5f, 0, -0.1f};
+    ColorImage in(w, h, skin), clean(w, h, skin);
+    Image<uint8_t> group(w, h, 1);
+    for (int y = 0; y < h; ++y)
+      for (int x = 0; x < w; ++x) {
+        if (x >= 140) in.at(x, y) = clean.at(x, y) = dark;
+        if (y < 30) in.at(x, y) = clean.at(x, y) = sky, group.at(x, y) = 0;
+        if (y >= 30 && x >= 60 && x < 63) in.at(x, y) = dark;
+      }
+    for (float d : {13.f, 60.f}) {  // the second one is worked out on fewer points
+      const ColorImage m = medianWithin(in, group, group, d);
+      double line = 0, leak = 0, edge = 0;
+      for (int y = 30; y < 130; ++y) {
+        for (int x = 50; x < 73; ++x) line = std::max(line, double(norm(m.at(x, y) - skin)));
+        leak = std::max(leak, double(norm(m.at(20, y) - skin)));
+        edge = std::max(edge, double(norm(m.at(135, y) - skin) + norm(m.at(146, y) - dark)));
+      }
+      check(line < 0.01, "a thin line leaves no trace in the goal of a broad brush, nor beside it", line);
+      check(leak < 0.01, "nothing leaks from the background into the sitter", leak);
+      if (d < 20) check(edge < 0.02, "the edge of a large form stays sharp", edge);
+    }
+    const std::vector<Brush> brushes{{20, 5}, {8, 7}, {2, 10}};
+    const std::vector<ColorImage> state{ColorImage(w, h, {0.6f, 0, 0}), clean, clean, in};
+    const Image<uint16_t> all(w / ScalePlan::kCell, h / ScalePlan::kCell, 7);
+    const Plane weight(w, h, 1);
+    auto works = [](const ScalePlan& p, int x, int y) { return int(p.brushes.at(x / ScalePlan::kCell, y / ScalePlan::kCell)); };
+    const ScalePlan rich = decideScales(in, state, brushes, all, weight, 1000);
+    check(works(rich, 61, 90) == 5 && works(rich, 20, 90) == 1, "a line on skin: the broad brush, then at once the finest; plain skin: the broad one only", works(rich, 61, 90));
+    const double sum = rich.strokes[0] + rich.strokes[1] + rich.strokes[2];
+    const ScalePlan poor = decideScales(in, state, brushes, all, weight, 0.3 * sum);
+    check(poor.strokes[0] + poor.strokes[1] + poor.strokes[2] <= 0.3 * sum, "a plan keeps to what is paid", (poor.strokes[0] + poor.strokes[1] + poor.strokes[2]) / sum);
+    const ScalePlan none = decideScales(in, state, brushes, Image<uint16_t>(all.w, all.h, 2), weight, 1000);
+    check(none.strokes[0] == 0 && none.strokes[2] == 0 && none.strokes[1] > 0, "only brushes that are offered are used");
   }
   std::printf(failed ? "%d FAILED\n" : "all passed\n", failed);
   return failed != 0;

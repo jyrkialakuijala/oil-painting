@@ -58,6 +58,11 @@ a colour profile (Display P3 and others) are converted to sRGB.
 - Order: toned ground, underdrawing, dead colour, then body colour from far to near, big tools before small ones, shadow
   before light, modelling, drawing, glazes, accents, thick lights. Fat over lean is kept for each stroke but the thick
   lights, which are stiff, lean white. The glaze is wiped while wet and stays in the hollows. All styles share this order.
+- Each brush has a goal without what is too thin for it (`src/scales.h`): a median takes a spectacle frame away and leaves the
+  skin around it, where a blur would smear it into the skin. The sitter's colours and the background's never mix in it.
+- An optimization decides which brush works where on the sitter: for each place the cheapest sequence of brushes, as a shortest path, with the
+  strokes as cost against the error that stays. So skin with a frame on it gets the broad brush and then at once the finest one. It is
+  decided again before each brush, from what is really on the canvas. Thick lights keep away from finished thin features.
 - Each stroke is tried in up to five ways (smaller, thicker, with more oil, with a brush loaded with two tones), judged, and wiped off
   if none helps. `src/judge.h` is the eye: the layers of butteraugli, split into log-polar Gabor bands, with masking and a
   3-norm. Texture can count by its envelope only, so streaks may stand for hair.

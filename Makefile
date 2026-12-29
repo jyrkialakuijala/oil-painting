@@ -1,7 +1,7 @@
 CXX = g++
 ARCH ?= -march=native  # for other computers: make ARCH=-march=x86-64-v3
 CXXFLAGS = -std=c++20 -O3 $(ARCH) -ffast-math -fopenmp -Wall -Wextra -MMD -MP
-CORE = build/paint.o build/image.o build/canvas.o build/tools.o build/mixing.o build/palette.o build/judge.o build/painter.o build/render.o build/png_files.o
+CORE = build/paint.o build/image.o build/canvas.o build/tools.o build/mixing.o build/palette.o build/judge.o build/scales.o build/painter.o build/render.o build/png_files.o
 EMCC ?= $(HOME)/emsdk/upstream/emscripten/em++
 
 build/oilpaint: $(CORE) build/main.o

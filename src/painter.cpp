@@ -269,30 +269,142 @@ std::vector<Pass> Painter::layers(const std::string& knife) const {
   return p;
 }
 
-// The goal at the scale of a brush. For one thing of the picture its colours are spread within itself only: no halo from
-// its neighbours, and a continuation under what will lie over it.
+// The goal at the scale of a brush: what is too thin for it is taken away and its surroundings go on in its place, for a
+// finer brush will paint it on top. For one thing of the picture only its own colours count: nothing from its neighbours,
+// and a continuation under what will lie over it.
+constexpr float kReach = 1.3f;  // diameter of the median in widths of the brush: lines thinner than half a width go away
 ColorImage Painter::goalFor(const Pass& pass, float width) const {
-  const float sigma = pass.kind == Pass::glaze ? 1.f : 0.22f * width;
-  if (pass.layer < 0) return blur(target_, sigma);
+  const int w = canvas_.w, h = canvas_.h;
+  // Nobody comes after the finest brush: what is left out here would never be painted.
+  if (pass.scale >= 0 && pass.scale == int(scales_.strokes.size()) - 1) return blur(target_, 0.22f * width);  // not single points
+  if (pass.kind == Pass::glaze || pass.kind == Pass::draw) return blur(target_, pass.kind == Pass::glaze ? 1.f : 0.22f * width);
+  Image<uint8_t> group(w, h);
+  if (pass.layer < 0) {
+    for (size_t q = 0; q < group.d.size(); ++q) group.d[q] = scene_.order.d[q] > 0;
+    ColorImage goal = medianWithin(target_, group, group, kReach * width);
+    if (backgroundDone_)
+      for (size_t q = 0; q < group.d.size(); ++q)
+        if (!group.d[q]) goal.d[q] = target_.d[q];
+    return goal;
+  }
   // Colours of a thing are taken from its inside: at its very edge the photograph is mixed with its neighbour.
-  Plane inside(canvas_.w, canvas_.h);
+  Plane inside(w, h);
   for (size_t q = 0; q < inside.d.size(); ++q) inside.d[q] = scene_.order.d[q] == pass.layer;
-  if (pass.under) inside = blur(inside, std::max(1.f, 0.004f * std::min(canvas_.w, canvas_.h)));
-  auto spread = [&](float s) {
-    ColorImage sum(canvas_.w, canvas_.h);
-    Plane weight(canvas_.w, canvas_.h);
-    for (size_t q = 0; q < sum.d.size(); ++q)
-      if (scene_.order.d[q] == pass.layer && inside.d[q] > 0.97f) weight.d[q] = 1, sum.d[q] = target_.d[q];
-    sum = blur(sum, s), weight = blur(weight, s);
-    for (size_t q = 0; q < sum.d.size(); ++q) sum.d[q] = weight.d[q] > 1e-3f ? sum.d[q] * (1 / weight.d[q]) : Color{-1, 0, 0};
-    return sum;
-  };
-  ColorImage near = spread(sigma), wide = spread(std::max(2 * width, 3 * sigma));
+  if (pass.under) inside = blur(inside, std::max(1.f, 0.004f * std::min(w, h)));
+  Plane weight(w, h);
+  ColorImage wide(w, h);
+  for (size_t q = 0; q < group.d.size(); ++q) {
+    const bool good = scene_.order.d[q] == pass.layer && inside.d[q] > 0.97f;
+    group.d[q] = good ? 0 : 255, weight.d[q] = good;
+    if (good) wide.d[q] = target_.d[q];
+  }
+  ColorImage near = medianWithin(target_, group, Image<uint8_t>(w, h, 0), kReach * width);
+  if (pass.under && pass.layer > 0) {
+    // At its outline a thing gets the colour of what is nearest, also where that is thin (hair over a forehead): once the
+    // edge is painted no later brush comes there without touching what lies behind.
+    ColorImage edge(w, h, Color{-1, 0, 0});
+    for (float d = 0.25f * width; d < 5 * width; d *= 2) {
+      const ColorImage m = medianWithin(target_, group, Image<uint8_t>(w, h, 0), std::max(3.f, d));
+      for (size_t q = 0; q < edge.d.size(); ++q)
+        if (edge.d[q].x < -0.9f) edge.d[q] = m.d[q];
+    }
+    Plane member(w, h);
+    for (size_t q = 0; q < member.d.size(); ++q) member.d[q] = scene_.order.d[q] >= pass.layer;
+    member = blur(member, 0.5f * width);
+    for (size_t q = 0; q < near.d.size(); ++q) {
+      const float t = smooth(0.97f, 0.8f, member.d[q]);
+      if (edge.d[q].x < -0.9f) continue;
+      near.d[q] = near.d[q].x < -0.9f ? edge.d[q] : near.d[q] + (edge.d[q] - near.d[q]) * t;
+    }
+  }
+  const float far = std::max(2 * width, 3.f);  // where nothing of it is near enough
+  wide = blur(wide, far), weight = blur(weight, far);
   for (size_t q = 0; q < near.d.size(); ++q) {
     if (scene_.order.d[q] < pass.layer || (!pass.under && scene_.order.d[q] != pass.layer)) near.d[q] = target_.d[q];
-    else if (near.d[q].x < 0) near.d[q] = wide.d[q].x >= 0 ? wide.d[q] : target_.d[q];
+    else if (near.d[q].x < -0.9f) near.d[q] = weight.d[q] > 1e-3f ? wide.d[q] * (1 / weight.d[q]) : target_.d[q];
   }
   return near;
+}
+
+void Painter::decide(std::vector<Pass>& passes, size_t next, size_t paid) {
+  // The brushes that model and draw the sitter; the first coats go everywhere, and glazes, lights and smoothing have rules of their own.
+  auto counts = [&](const Pass& p) {
+    return p.kind == Pass::opaque && !p.under && !p.coat && p.tool != Tool::soft && p.tool != Tool::knife && (p.layer != 0 || scene_.layers == 1);
+  };
+  if (next >= passes.size() || !counts(passes[next])) return;
+  if (target_.d.empty()) target_ = scene_.target, measure();
+  auto same = [](float a, float b) { return std::fabs(a / b - 1) < 0.05f; };
+  std::vector<Brush> brushes;
+  float shares = 0, own = 0;
+  for (size_t i = next; i < passes.size(); ++i) {
+    const Pass& p = passes[i];
+    shares += p.share;
+    if (counts(p)) own += p.share, brushes.push_back({p.width / canvas_.pixel, p.length});
+  }
+  std::sort(brushes.begin(), brushes.end(), [](const Brush& a, const Brush& b) { return a.width > b.width; });
+  brushes.erase(std::unique(brushes.begin(), brushes.end(), [&](const Brush& a, const Brush& b) { return same(a.width, b.width); }), brushes.end());
+  if (brushes.size() > 15 || shares <= 0) return;
+  Image<uint8_t> group(canvas_.w, canvas_.h);
+  Plane weight(canvas_.w, canvas_.h);
+  uint16_t offered[256] = {};  // for each thing, the brushes that still come to it
+  for (size_t i = next; i < passes.size(); ++i) {
+    Pass& p = passes[i];
+    p.scale = -1;
+    if (!counts(p)) continue;
+    for (size_t j = 0; j < brushes.size(); ++j)
+      if (same(p.width / canvas_.pixel, brushes[j].width)) p.scale = int(j);
+    for (int k = 0; k < 256; ++k)
+      if (p.scale >= 0 && (p.layer < 0 || p.layer == k)) offered[k] = uint16_t(offered[k] | 1u << p.scale);
+    p.finish = 0;  // the plan knows it better than a limit
+  }
+  for (size_t q = 0; q < group.d.size(); ++q) {
+    group.d[q] = scene_.order.d[q] > 0 || scene_.layers == 1;
+    weight.d[q] = group.d[q] * (0.2f + scene_.importance.d[q] * scene_.importance.d[q]);
+  }
+  std::vector<ColorImage> state{seen_};  // what is really there, with all that went wrong
+  for (const Brush& b : brushes) {
+    if (&b == &brushes.back()) {
+      state.push_back(target_);
+      continue;
+    }
+    auto known = goals_.find(b.width);
+    if (known == goals_.end()) known = goals_.emplace(b.width, medianWithin(target_, group, group, kReach * b.width)).first;
+    state.push_back(known->second);
+  }
+  Image<uint16_t> available((canvas_.w + ScalePlan::kCell - 1) / ScalePlan::kCell, (canvas_.h + ScalePlan::kCell - 1) / ScalePlan::kCell);
+  for (int y = 0; y < available.h; ++y)
+    for (int x = 0; x < available.w; ++x) available.at(x, y) = offered[scene_.order.at(x * ScalePlan::kCell, y * ScalePlan::kCell)];
+  scales_ = decideScales(target_, state, brushes, available, weight, double(paid) * own / shares);
+  // The strokes of a brush are divided between its passes: by the things they are for, and as before between drawing and accents.
+  std::vector<double> need(passes.size(), 0);
+  double all = 0;
+  for (size_t i = next; i < passes.size(); ++i) {
+    const Pass& p = passes[i];
+    if (p.scale < 0) continue;
+    double sum = 0;
+    const Plane& demand = scales_.demand[p.scale];
+    for (int y = 0; y < demand.h; ++y)
+      for (int x = 0; x < demand.w; ++x)
+        if (p.layer < 0 || scene_.order.at(x * ScalePlan::kCell, y * ScalePlan::kCell) == p.layer) sum += demand.at(x, y);
+    float together = 0;
+    for (size_t o = next; o < passes.size(); ++o)
+      if (passes[o].scale == p.scale && passes[o].layer == p.layer) together += passes[o].share;
+    need[i] = sum * p.share / together;
+    // What an earlier plan kept for a finer brush stays kept: else each brush in turn would spend it on its own remains.
+    reserved_.resize(passes.size(), 0);
+    if (i > next) need[i] = reserved_[i] = std::max(need[i], reserved_[i]);
+    all += need[i];
+  }
+  std::printf("scales:");
+  for (size_t j = 0; j < brushes.size(); ++j) {
+    size_t cells = 0;
+    for (uint16_t b : scales_.brushes.d) cells += b >> j & 1;
+    std::printf("  %.4f m: %.0f strokes on %.1f %%", brushes[j].width * canvas_.pixel, scales_.strokes[j], 100. * cells / scales_.brushes.d.size());
+  }
+  std::printf("\n");
+  if (all > 0)
+    for (size_t i = next; i < passes.size(); ++i)
+      if (passes[i].scale >= 0) passes[i].share = std::max(1e-3f, float(own * need[i] / all));
 }
 
 // Before any colour: how far each thing reaches, with its continuation under what will stand before it. Fixed from then on.
@@ -326,7 +438,33 @@ void Painter::layOut(const Pass& pass, float width) {
   if (pass.kind == Pass::value)
     for (Color& c : goal_.d) c = {0.20f + 0.72f * c.x, 0.012f, 0.040f};  // warm monochrome, lights kept high for the colour to come
   zone_ = Image<uint8_t>(canvas_.w, canvas_.h, work);
-  wish_ = pass.kind == Pass::value ? goal_ : target_;
+  // Texture finer than the brush lies on both sides of the goal (hair, cloth): streaks may stand for it, so it is wished
+  // for. A single feature lies on one side only (a spectacle frame): this brush leaves it alone, a finer one will paint it.
+  // What comes over the finished drawing (glazes, lights) has to respect all of it.
+  const bool over = pass.kind == Pass::glaze || pass.kind == Pass::light;
+  wish_ = over ? target_ : goal_;
+  texture_ = Plane(canvas_.w, canvas_.h);
+  if (pass.kind != Pass::value && !over) {
+    Plane above(canvas_.w, canvas_.h), below(canvas_.w, canvas_.h);
+    for (size_t q = 0; q < n; ++q) {
+      const float d = target_.d[q].x - goal_.d[q].x;
+      (d > 0 ? above : below).d[q] = std::fabs(d);
+    }
+    above = blur(above, 0.5f * width), below = blur(below, 0.5f * width);
+    for (size_t q = 0; q < n; ++q) {
+      texture_.d[q] = 2 * std::min(above.d[q], below.d[q]);
+      wish_.d[q] = goal_.d[q] + (target_.d[q] - goal_.d[q]) * smooth(0.004f, 0.015f, texture_.d[q]);
+    }
+  }
+  if (pass.kind == Pass::light)  // thin features are finished: a thick light between them must not touch them
+    for (int y = 0; y < canvas_.h; ++y)
+      for (int x = 0; x < canvas_.w; ++x)
+        if (target_.at(x, y).x < goal_.at(x, y).x - 0.06f) {
+          const int r = int(0.5f * width + 1);
+          for (int j = std::max(0, y - r); j <= std::min(canvas_.h - 1, y + r); ++j)
+            for (int i = std::max(0, x - r); i <= std::min(canvas_.w - 1, x + r); ++i)
+              if ((i - x) * (i - x) + (j - y) * (j - y) <= r * r) zone_.at(i, j) = finished;
+        }
   if (!body) return;
   if (pass.layer < 0) {
     for (size_t q = 0; q < n; ++q)
@@ -378,7 +516,7 @@ float Painter::promise(const Pass& pass, int cx, int cy, int cell) const {
   int n = 0;
   for (int y = std::max(0, cy); y < std::min(h, cy + cell); y += step)
     for (int x = std::max(0, cx); x < std::min(w, cx + cell); x += step) {
-      if (zone_.at(x, y) != work) {
+      if (zone_.at(x, y) != work || !wanted(pass, x, y)) {
         ++n;
         continue;
       }
@@ -405,7 +543,7 @@ Painter::Plan Painter::plan(const Pass& pass, int passIndex, int cx, int cy, int
   for (int y = cy; y < std::min(h, cy + cell); y += probe)
     for (int x = cx; x < std::min(w, cx + cell); x += probe) {
       const int jx = std::clamp(x + int(rng.next() % probe), 0, w - 1), jy = std::clamp(y + int(rng.next() % probe), 0, h - 1);
-      if (zone_.at(jx, jy) != work) continue;
+      if (zone_.at(jx, jy) != work || !wanted(pass, jx, jy)) continue;
       const Color d = goal_.at(jx, jy) - seen_.at(jx, jy);
       const float e = pass.kind == Pass::scrape ? ridges_.at(jx, jy) : pass.kind == Pass::smooth ? (canvas_.film[canvas_.index(jx, jy)] > 1e-6f) * (0.05f + 0.05f * rng.unit()) : pass.coat ? bare(pass, jx, jy) * (0.5f + rng.unit()) : norm(d);
       mean += e * e * e, ++count;
@@ -670,10 +808,6 @@ void Painter::run(const Pass& pass, size_t quota) {
   Plane near[3] = {blur(xx, 0.5f * width), blur(xy, 0.5f * width), blur(yy, 0.5f * width)};
   Plane wide[3] = {blur(xx, 3 * width), blur(xy, 3 * width), blur(yy, 3 * width)};
   const Plane drift = pinkNoise(w, h, 0.5f * std::max(w, h), seed_ + 77 * index);
-  texture_ = Plane(w, h);
-#pragma omp parallel for
-  for (size_t q = 0; q < texture_.d.size(); ++q) texture_.d[q] = std::fabs(wish_.d[q].x - goal_.d[q].x);
-  texture_ = blur(texture_, 0.5f * width);
   auto findRidges = [&] {  // only what the blade can take: paint, not the weave
     Plane z(w, h);
     z.d = canvas_.relief;

@@ -10,6 +10,7 @@
 #include "judge.h"
 #include "mixing.h"
 #include "palette.h"
+#include "scales.h"
 #include "style.h"
 #include "tools.h"
 
@@ -42,6 +43,7 @@ struct Pass {
   bool wet = false;            // a smoothing pass follows before this coat sets
   bool coat = false;           // a first coat: goes wherever the ground is still bare, and stays
   float share = 1;             // of the strokes that are paid for
+  int scale = -1;              // number of its brush in the plan of scales; -1: it goes everywhere
 };
 
 struct Record {
@@ -54,6 +56,10 @@ class Painter {
   Painter(Canvas& canvas, const Scene& scene, const Mixer& mixer, const Style& style, uint64_t seed);
   std::vector<Pass> layers(const std::string& knife) const;
   void tone(const std::vector<std::pair<std::string, float>>& recipe, float thickness, float medium);
+  // Before the pass `next`: decides again, from what is on the canvas now and with the `paid` strokes that are left, which of
+  // the coming brushes works where on the sitter, and sets the shares of their passes by that (their sum stays).
+  void decide(std::vector<Pass>& passes, size_t next, size_t paid);
+  const ScalePlan& scales() const { return scales_; }
   void run(const Pass& pass, size_t quota);  // makes at most `quota` strokes
   // Called after about every `every` strokes (between strokes), and after each pass.
   std::function<void(const std::string& pass, size_t strokes)> watch;
@@ -113,6 +119,12 @@ class Painter {
   bool backgroundDone_ = false;
   float lightsFrom_ = 0.70f;  // Oklab lightness from which thick lights are set
   ColorImage goalFor(const Pass& pass, float width) const;
+  ScalePlan scales_;
+  std::vector<double> reserved_;       // strokes by pass
+  std::map<float, ColorImage> goals_;  // of the sitter, by width of the brush
+  bool wanted(const Pass& pass, int x, int y) const {  // by the plan of scales
+    return pass.scale < 0 || scales_.brushes.at(x / ScalePlan::kCell, y / ScalePlan::kCell) >> pass.scale & 1;
+  }
   Plane texture_;     // strength of lightness texture finer than the brush
   std::map<uint64_t, Pile> piles_;  // recipes that are known, by colour
 };
