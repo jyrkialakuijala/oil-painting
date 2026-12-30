@@ -12,6 +12,8 @@ print("# Source: Y. Okumura, 'Developing a Spectral and Colorimetric Database of
 print("# RIT thesis 2005; as distributed in github.com/rubenwiersma/painting_tools (MIT licence).")
 print("# Two-constant Kubelka-Munk K and S, relative to S(titanium white) = 1; Saunderson k1 0.0308, k2 0.606.")
 print("# Measured in an acrylic binder; used here for the same pigments in linseed oil. Resampled by tools/import_pigments.py.")
+print("# From painting_tools revision 72f2ced444c1508dfa13ccf5e5d4e25af83fbc38, painting_tools/measurements/pigments/okumura/; checked on 2026-12-30.")
+print("# The values are as published but for the resampling. The absolute scale is not in them: kWhiteScattering in src/paint.h is an estimate.")
 print("name," + ",".join(f"K{b}" for b in bands) + "," + ",".join(f"S{b}" for b in bands))
 for row in csv.reader(open(os.path.join(d, "okumura.rs")), delimiter="\t"):
     v = np.array([float(x) for x in row[1:] if x])

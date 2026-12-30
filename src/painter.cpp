@@ -1046,7 +1046,10 @@ void Painter::execute(const Pass& pass, Plan& p, Undo& undo, int& used) {
     apply(canvas_, p.stroke[used], undo);
   }
   // Other strokes of the wave may look here at the same time: what is seen changes when all of them are done.
-  p.changed.clear();
+  p.changed.clear(), p.laid = {};
+  const double cube = double(canvas_.pixel) * canvas_.pixel;
+  for (const Undo::Saved& t : undo.saved)
+    for (int c = 0; c < kComponents; ++c) p.laid[size_t(c)] += cube * (double(canvas_.wet[t.q][c]) - t.wet[c]);
   for (size_t i = 0; i < undo.saved.size(); ++i) p.changed.push_back({undo.saved[i].q, best[i]});
 }
 
@@ -1210,6 +1213,8 @@ void Painter::run(const Pass& pass, size_t quota) {
           if (s.streaked) s.second = dark;
           else s.load.assign(p.taken.begin(), p.taken.end());
           if (oil > 0) {  // oil from the dipper: the same pigments, further apart
+            const double had = s.recipe[kMedium], gets = std::min(0.85, had + oil);
+            p.dipper[k] = std::max(0., p.volume * (gets - had) / (1 - gets));
             auto thin = [&](Mixture& m) {
               const float medium = std::min(0.85f, m[kMedium] + oil), k = (1 - medium) / std::max(1e-6f, 1 - m[kMedium]);
               for (int c = 0; c < kMedium; ++c) m[c] *= k;
@@ -1253,7 +1258,12 @@ void Painter::run(const Pass& pass, size_t quota) {
           p.volume = p.secondVolume = 0;
         }
         for (size_t i = 0; i < wave.size(); ++i)
-          if (used[i] >= 0) records.push_back({index, plans[wave[i]].stroke[used[i]]}), ++strokes, sinceFrame += frameShare(plans[wave[i]].stroke[used[i]]);
+          if (used[i] >= 0) {
+            const Plan& p = plans[wave[i]];
+            fromDipper += p.dipper[used[i]];
+            for (size_t c = 0; c < p.laid.size(); ++c) onCanvas[c] += p.laid[c];
+            records.push_back({index, plans[wave[i]].stroke[used[i]]}), ++strokes, sinceFrame += frameShare(plans[wave[i]].stroke[used[i]]);
+          }
         waiting.swap(later);
         if (watch && every && sinceFrame >= 1) watch(pass.name, records.size()), sinceFrame = 0;
       }

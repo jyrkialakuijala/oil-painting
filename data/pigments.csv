@@ -2,6 +2,8 @@
 # RIT thesis 2005; as distributed in github.com/rubenwiersma/painting_tools (MIT licence).
 # Two-constant Kubelka-Munk K and S, relative to S(titanium white) = 1; Saunderson k1 0.0308, k2 0.606.
 # Measured in an acrylic binder; used here for the same pigments in linseed oil. Resampled by tools/import_pigments.py.
+# From painting_tools revision 72f2ced444c1508dfa13ccf5e5d4e25af83fbc38, painting_tools/measurements/pigments/okumura/; checked on 2026-12-30.
+# The values are as published but for the resampling. The absolute scale is not in them: kWhiteScattering in src/paint.h is an estimate.
 name,K400,K420,K440,K460,K480,K500,K520,K540,K560,K580,K600,K620,K640,K660,K680,K700,S400,S420,S440,S460,S480,S500,S520,S540,S560,S580,S600,S620,S640,S660,S680,S700
 Titanium White,0.19875,0.0049317,0.0006925,0.00061825,0.00057775,0.00054725,0.00052825,0.00052175,0.000517,0.000508,0.00050275,0.00052525,0.00052225,0.00058775,0.00065675,0.00070075,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1
 Carbon Black,5.1729,5.0953,5.3629,5.703,6.0355,6.2905,6.6458,6.9914,7.2006,7.5109,7.7664,8.024,8.2926,8.6405,8.9333,9.1528,0.52215,0.51258,0.53546,0.56435,0.59403,0.6054,0.63776,0.67751,0.69514,0.7277,0.75292,0.77746,0.80188,0.84807,0.8783,0.91319

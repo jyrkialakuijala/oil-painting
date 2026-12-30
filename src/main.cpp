@@ -8,6 +8,7 @@
 #include "painter.h"
 #include "recording.h"
 #include "render.h"
+#include "saving.h"
 
 namespace {
 struct Options {
@@ -47,51 +48,6 @@ void savePiles(const std::string& path, const Painter& painter, const PaintSet& 
     for (int c = 0; c < paints.count(); ++c) f << ',' << p.recipe[c];
     f << '\n';
   }
-}
-template <class T>
-void write(std::ofstream& f, const T* d, size_t n) {
-  f.write(reinterpret_cast<const char*>(d), std::streamsize(n * sizeof(T)));
-}
-// For the WebGPU viewer: size, then height (m), oil, and the reflectance of the dry paint in 16 bands.
-void saveObject(const std::string& path, const Canvas& canvas) {
-  std::ofstream f(path, std::ios::binary);
-  const float head[4] = {float(canvas.w), float(canvas.h), canvas.pixel, float(kBands)};
-  write(f, head, 4), write(f, canvas.relief.data(), canvas.relief.size()), write(f, canvas.oil.data(), canvas.oil.size());
-  write(f, canvas.base[0].v, canvas.base.size() * kBands);
-  if (!f) throw std::runtime_error("cannot write " + path);
-}
-void saveRecording(const std::string& path, const Painter& painter, const Canvas& canvas, const std::vector<Pass>& layers,
-                   const std::string& support, bool primed, uint64_t seed) {
-  std::ofstream f(path, std::ios::binary);
-  auto word = [&](int32_t v) { write(f, &v, 1); };
-  int kind = 0;
-  while (kind < 2 && support != kSupports[kind]) ++kind;
-  word(int32_t(kRecordingMagic)), word(kBands), word(kComponents), word(kLoadSamples), word(canvas.w), word(canvas.h), write(f, &canvas.pixel, 1), word(kind), word(primed), write(f, &seed, 1);
-  word(int32_t(layers.size() + 1)), word(int32_t(painter.records.size()));
-  write(f, canvas.paints.K, kComponents), write(f, canvas.paints.S, kComponents);
-  for (size_t i = 0; i <= layers.size(); ++i) {  // pass 0 is the toned ground
-    char name[32] = {};
-    std::snprintf(name, sizeof name, "%s", i ? layers[i - 1].name.c_str() : "toned ground");
-    word(i && layers[i - 1].wet), write(f, name, 32);
-  }
-  for (const auto& r : painter.records) {
-    const Stroke& s = r.stroke;
-    const int n = int(s.path.size());
-    word(r.pass), word(int(s.tool)), word(s.streaked | s.clean << 1 | s.scrape << 2 | !s.load.empty() << 3), word(n);
-    write(f, &s.width, 1), write(f, &s.thickness, 1), write(f, &s.reach, 1), write(f, &s.seed, 1), write(f, s.recipe.v, kComponents), write(f, s.second.v, kComponents);
-    for (const Mixture& m : s.load)
-      for (float v : m.v) {
-        const uint16_t u = uint16_t(std::lround(std::clamp(v, 0.f, 1.f) * 65535));
-        write(f, &u, 1);
-      }
-    for (int j = 0;; j += kPointStep) {
-      const Point p = s.path[size_t(std::min(j, n - 1))];
-      const int16_t v[2] = {int16_t(std::clamp(std::lround(p.x * kPointScale), -32768L, 32767L)), int16_t(std::clamp(std::lround(p.y * kPointScale), -32768L, 32767L))};
-      write(f, v, 2);
-      if (j >= n - 1) break;
-    }
-  }
-  if (!f) throw std::runtime_error("cannot write " + path);
 }
 }  // namespace
 
@@ -274,11 +230,11 @@ int main(int argc, char** argv) try {
     writePng(out + "/palette.png", render(board, light));
     saveObject(out + "/palette.bin", board);
     std::ofstream f(out + "/paint_used.csv");
-    f << "tube,from_tube_m3,on_brushes_m3,scraped_off_m3,on_palette_m3\n";
+    f << "tube,from_tube_m3,on_brushes_m3,scraped_off_m3,on_palette_m3,from_dipper_m3,on_canvas_m3\n";
     const Mixture rest = palette.onBoard();
     for (int c = 0; c < kComponents; ++c)
       if (c < paints.count() || c == kMedium)
-        f << (c == kMedium ? "oil" : paints.names[size_t(c)]) << ',' << palette.fromTubes[c] << ',' << palette.onBrushes[c] << ',' << palette.scrapedOff[c] << ',' << rest[c] << '\n';
+        f << (c == kMedium ? "oil" : paints.names[size_t(c)]) << ',' << palette.fromTubes[c] << ',' << palette.onBrushes[c] << ',' << palette.scrapedOff[c] << ',' << rest[c] << ',' << (c == kMedium ? painter.fromDipper : 0.) << ',' << painter.onCanvas[size_t(c)] << '\n';
     std::printf("palette: %zu piles mixed, %zu times paint added to a pile, %zu squeezes of the tubes\n", palette.mixed, palette.topped, palette.squeezed);
   }
   saveObject(out + "/object.bin", canvas);

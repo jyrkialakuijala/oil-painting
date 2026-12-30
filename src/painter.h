@@ -1,5 +1,6 @@
 // The painter: looks at the photograph, plans one stroke at a time, tries it, and wipes it off if it does not help.
 #pragma once
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -101,6 +102,10 @@ class Painter {
 
   std::vector<Record> records;
   size_t tried = 0;
+  // m^3, without the toned ground: what the strokes that stayed laid down of each component, and the oil that their brushes
+  // took from the dipper. The rest of what the brushes took is wiped out of them after the stroke.
+  std::array<double, kComponents> onCanvas{};
+  double fromDipper = 0;
   float lacking() const;  // m: 3-norm of what the form lacks in height or has too much, over the places where it shall rise
   float error() const;  // 3-norm of the Oklab distance to the target, weighted by importance
   const Palette& palette() const { return palette_; }
@@ -112,6 +117,8 @@ class Painter {
     Palette::Spot spot, secondSpot, lightSpot;  // where the paint of the brush was taken
     std::array<Mixture, kLoadSamples> taken, secondTaken, lightTaken;
     double volume = 0, secondVolume = 0;  // m^3
+    double dipper[5] = {};                // m^3 of oil from the dipper, for each way to make the stroke
+    std::array<double, kComponents> laid{};  // m^3 of each component that the canvas gained
     int folds = 6;
     Stroke stroke[5];
     int candidates = 0;

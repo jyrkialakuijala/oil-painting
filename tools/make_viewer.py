@@ -3,7 +3,7 @@
 
 With --palette it is the palette that is shown: palette.bin and palette.png make palette.html.
 The 16-band reflectance goes into 8 principal components, 8 bits each; the largest error is printed."""
-import argparse, base64, gzip, json, os, sys
+import argparse, base64, gzip, json, os, re, sys
 import cv2
 import numpy as np
 
@@ -56,7 +56,8 @@ while True:  # all mip levels are made here: averages of coefficients, heights a
     size = (max(1, ww // 2), max(1, hh // 2))
     q = np.concatenate([cv2.resize(q[..., :4], size, interpolation=cv2.INTER_AREA), cv2.resize(q[..., 4:], size, interpolation=cv2.INTER_AREA)], -1)
     surface = cv2.resize(surface, size, interpolation=cv2.INTER_AREA)
-meta = dict(levels=levels, pixel=pixel, mean=mean.tolist(), basis=basis.tolist(), median=median, top=max(0.0015, float(height.max())))
+magic = int(re.search(r"kRecordingMagic = (0x[0-9a-f]+)", open(os.path.join(HERE, "..", "src", "recording.h")).read())[1], 16)
+meta = dict(magic=magic, levels=levels, pixel=pixel, mean=mean.tolist(), basis=basis.tolist(), median=median, top=max(0.0015, float(height.max())))
 ok, still = cv2.imencode(".jpg", cv2.resize(cv2.imread(f"{d}/{picture}"), (round(900 * w / h), 900), interpolation=cv2.INTER_AREA), [cv2.IMWRITE_JPEG_QUALITY, 88])
 page = open(os.path.join(HERE, "viewer_template.html")).read()
 page = page.replace('step="1" value="130"', f'step="1" value="{50 if o.side > 0 else 130}"')
@@ -67,6 +68,9 @@ def packed(path):
 engine, strokes = packed(os.path.join(HERE, "replay.wasm")), "" if palette else packed(f"{d}/strokes.bin")
 if not palette and not (engine and strokes):
     print("viewer: no timeline, for there is no " + ("strokes.bin" if engine else "tools/replay.wasm (make replay)"))
+if strokes and np.fromfile(f"{d}/strokes.bin", np.uint32, 1)[0] != magic:
+    strokes = ""
+    print("viewer: no timeline, for strokes.bin was made by another version of the painter")
 page = page.replace("ENGINE_BASE64", engine if strokes else "").replace("STROKES_BASE64", strokes if engine else "")
 page = page.replace("WORKER_SOURCE", open(os.path.join(HERE, "replay_worker.js")).read())
 open(f"{d}/{page_file}", "w").write(page)

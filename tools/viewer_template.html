@@ -348,8 +348,8 @@ async function start() {
   async function timeline() {
     const [wasm, strokes] = await Promise.all([unpack('engine'), unpack('strokes')]);
     const view = new DataView(strokes.buffer), int = o => view.getInt32(o, true), real = o => view.getFloat32(o, true);
-    if (int(0) !== 0x324c494f) throw new Error('the recording has another format');  // see src/recording.h
-    const pixel = real(24), passes = [], list = [], tools = ['flat brush', 'filbert', 'round brush', 'soft brush', 'palette knife'];
+    if (int(0) !== meta.magic) throw new Error('the recording has another format');  // see src/recording.h
+    const pixel = real(24), passes = [], list = [], tools = ['flat brush', 'filbert', 'round brush', 'soft brush', 'palette knife', 'rigger', 'fan'];
     let o = 52 + 2 * 16 * 16 * 4;
     for (let i = 0; i < int(44); i++, o += 36) passes.push(new TextDecoder().decode(strokes.subarray(o + 4, o + 36)).replace(/\0.*/s, ''));
     for (let i = 0; i < int(48); i++) {

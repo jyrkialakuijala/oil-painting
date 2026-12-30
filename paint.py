@@ -69,7 +69,20 @@ def note_run(out, o):
         json.dump(note, f, indent=1)
 
 
-def crop_to(bgr, face, kind):
+def crown_of(near, face):
+    """The row where the sitter ends above the face (hair, a hat, a crown), by the depth map; None if that cannot be told."""
+    x, y, fw, fh = face[0]
+    h, w = near.shape
+    at = float(np.median(near[int(max(0, y + 0.3 * fh)):int(y + 0.8 * fh), int(max(0, x + 0.25 * fw)):int(x + 0.75 * fw)]))
+    band = near[:, int(max(0, x + 0.2 * fw)):int(min(w, x + 0.8 * fw))]
+    row = int(np.clip(y + 0.3 * fh, 0, h - 1))
+    lowest = max(0, int(y - 1.6 * fh))
+    while row > lowest and (band[row - 1] > 0.6 * at).mean() > 0.5:
+        row -= 1
+    return None if row == lowest and lowest > 0 else row  # near all the way up: a wall behind the head, not a hat
+
+
+def crop_to(bgr, face, kind, crown=None):
     h, w = bgr.shape[:2]
     if kind == "none" or face is None:
         return bgr, (0, 0)
@@ -78,6 +91,11 @@ def crop_to(bgr, face, kind):
     width = min(w, 0.8 * height)
     # Classical placing: the eyes a little above two fifths of the height, more air above a bust than above a head.
     top = np.clip(y + 0.4 * fh - (0.42 if kind == "head" else 0.36) * height, 0, h - height)
+    if crown is not None and crown - 0.12 * fh < top:  # a tall hat or high hair: more height above, the lower edge stays
+        bottom = top + height
+        top = max(0, crown - 0.12 * fh)
+        height, width = bottom - top, min(w, 0.8 * (bottom - top))
+        print(f"the head is tall: the crop goes up to {top / h:.2f} of the height of the photograph")
     left = np.clip(x + fw / 2 - width / 2, 0, w - width)
     top, left, height, width = (int(round(v)) for v in (top, left, height, width))
     return bgr[top:top + height, left:left + width], (left, top)
@@ -104,7 +122,7 @@ def sitter_mask(bgr, face):
     core = np.array([[cx - 0.2 * fw, y + fh], [cx + 0.2 * fw, y + fh], [cx + 0.7 * fw, sh], [cx - 0.7 * fw, sh]], np.int32)
     cv2.fillPoly(m, [core], cv2.GC_FGD)
     edge = max(2, sw // 60)
-    m[:max(1, int(y - 0.75 * fh))] = cv2.GC_BGD
+    m[:max(1, int(y - 1.6 * fh))] = cv2.GC_BGD  # between here and the hair colour decides: it may be a hat
     m[:int(y + fh), :edge] = cv2.GC_BGD
     m[:int(y + fh), sw - edge:] = cv2.GC_BGD
     cv2.setRNGSeed(1)
@@ -315,7 +333,8 @@ def main():
         if os.path.exists(f):
             os.remove(f)
     note_run(out, o)
-    bgr, (dx, dy) = crop_to(bgr, face, o.crop)
+    whole = nearness(bgr) if face is not None and o.crop != "none" else None
+    bgr, (dx, dy) = crop_to(bgr, face, o.crop, None if whole is None else crown_of(whole, face))
     s = o.rows / bgr.shape[0]
     size = (round(bgr.shape[1] * s), o.rows)
     bgr = cv2.resize(bgr, size, interpolation=cv2.INTER_AREA if s < 1 else cv2.INTER_CUBIC)

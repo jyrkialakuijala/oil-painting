@@ -58,11 +58,12 @@ void Canvas::prepareSupport(const std::string& kind, bool primed, uint64_t seed)
       }
     }
   support = relief;
+  thirst.clear();
+  if (!primed) thirst.assign(relief.size(), kThirst);
 }
 
 void Canvas::settle(int steps) {
   std::vector<Mixture> next(wet.size());
-  const float yieldLean = 0.35f, yieldFat = 0.02f;  // slope that stiff and fluid paint hold
   std::vector<uint8_t> pit(wet.size()), peak(wet.size());
   for (int step = 0; step < steps; ++step) {
     // A pinhole that no hair touched, lower than all four neighbours of which most are wet: surface tension closes it.
@@ -82,8 +83,8 @@ void Canvas::settle(int steps) {
     auto outflow = [&](size_t q, size_t n) {
       const float f = film[q];
       if (f < 1e-7f) return 0.f;
-      const float fluid = std::clamp((wet[q][kMedium] / f - 0.15f) / 0.6f, 0.f, 1.f);
-      const float hold = yieldLean + (yieldFat - yieldLean) * fluid;
+      const float fluid = std::clamp((wet[q][kMedium] / f - kStiffMedium) / (kFluidMedium - kStiffMedium), 0.f, 1.f);
+      const float hold = kYieldLean + (kYieldFat - kYieldLean) * fluid;
       const float drop = (relief[q] + f) - (relief[n] + film[n]) - (pit[n] || peak[q] ? 0 : hold * pixel);
       return drop <= 0 ? 0.f : std::min(0.2f, 0.2f * (pit[n] || peak[q] ? 1 : 0.2f + 0.8f * fluid) * drop / f);
     };
@@ -157,14 +158,19 @@ void Canvas::dry(bool solvent) {
   for (size_t q = 0; q < wet.size(); ++q) {
     const float f = film[q];
     if (f > 1e-8f) {
-      const float rich = std::min(1.f, wet[q][kMedium] / f / 0.6f);
-      const float cover = 1 - std::exp(-f / 1.5e-5f);
+      float medium = wet[q][kMedium], body = f;
+      if (!thirst.empty()) {  // the first paint sinks in: a raw support takes oil out of it, and it goes lean and matte
+        const float soaked = std::min(thirst[q], 0.7f * medium);
+        thirst[q] -= soaked, medium -= soaked, body -= soaked;
+      }
+      const float rich = std::min(1.f, medium / body / kFatMedium);
+      const float cover = 1 - std::exp(-f / kHidingFilm);
       oil[q] += (rich - oil[q]) * cover;
-      relief[q] += f - 0.4f * wet[q][kMedium] * rich;  // the solvent of a thinned paint evaporates
+      relief[q] += body - (solvent ? kWashLoss * medium : 0.f);
     }
     wet[q] = Mixture{};
     film[q] = 0;
-    if (solvent) oil[q] = 0.2f;  // thinned with solvent more than with oil: it stays lean
+    if (solvent) oil[q] = kWashOil;
   }
 }
 

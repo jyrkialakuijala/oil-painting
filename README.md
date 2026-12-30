@@ -8,6 +8,8 @@ Paints a photograph as an oil portrait, one brush stroke at a time, with a physi
 
 Three photographs to try are in `photos/`: Eileen Collins, James E. Webb and Arto Salomaa.
 
+A portrait with the default 2000 rows and 10000 strokes takes 130 to 160 s on a Ryzen 9 9950X3D, about 480 s with a film.
+
 Needs g++, libpng, Python with OpenCV 5 and numpy, ffmpeg for `--film`, and a browser with WebGPU for the viewer.
 
 ## What comes out
@@ -16,9 +18,9 @@ Needs g++, libpng, Python with OpenCV 5 and numpy, ffmpeg for `--film`, and a br
 `film.mp4` (with `--film N`), `stages/` (with `--stages`), `strokes.csv` (each stroke), `piles.csv` (each mixture of tube colours),
 `target.png` (what the painter wanted; `--goal` makes only this), `flat.png` (the painting in even light, for the judges).
 Also `photo.png` (cropped), `masks.png` (blue: order from far to near, green: the sitter, red: importance), `light.png` (the
-lamp), `strokes.bin`, `object.bin`, `palette.bin` (for the viewer) and `run.json` (options, versions and checksums).
+lamp), `relief.png`, `over.png`, `cover.png` and `drawn.txt` (what else the painter is given), `strokes.bin`, `object.bin`, `palette.bin` (for the viewer) and `run.json` (options, versions and checksums).
 
-`--crop` bust (default), head or none: the eyes come a little above two fifths of the height; tall hats need `none`. One sitter
+`--crop` bust (default), head or none: the eyes come a little above two fifths of the height; a tall hat or crown, found by the depth map, gets more room above. One sitter
 is supported, the largest face. Without a face there is no crop and no lamp, and the finish goes to the middle. Photographs with
 a colour profile (Display P3 and others) are converted to sRGB.
 
@@ -37,7 +39,8 @@ a colour profile (Display P3 and others) are converted to sRGB.
   row of separate tufts; `make build/swatches` and `build/swatches data/pigments.csv sheet.png` paint a sheet with all of them.
   The knife is a blade that fills up to its edge and scrapes above it. All of them conserve paint. A clean soft brush smudges: it
   carries wet paint along for a part of its width. Oil makes paint flow, level and shine.
-- A lean support (linen, cotton, board; primed or `--raw`) and a toned ground lie below.
+- A lean support (linen, cotton, board; primed or `--raw`) and a toned ground lie below. Raw cloth and wood soak up oil: the first
+  paint sinks in and goes matte. Paint in oil keeps its volume when it dries; only the toned ground is a wash and loses solvent.
 
 ## Palette
 
@@ -48,7 +51,7 @@ a colour profile (Display P3 and others) are converted to sRGB.
   eight places across its width; these are the streaks of the stroke. A try that is wiped off gives its paint back.
 - The piles lie in order, the light tints at the left and the darks at the right. There is room for 48. A pile of nearly the wanted colour is used again; the one unused for longest is scraped off.
 - `palette.png`, `palette.html` (the palette at the end, in 3D), `paint_used.csv` (m^3 from each tube, on brushes, scraped off,
-  left). With `--film` the palette is beside the painting.
+  left; oil from the dipper; what stayed on the canvas, without the toned ground: the rest is wiped out of the brushes). With `--film` the palette is beside the painting.
 
 ## Painter
 
@@ -60,7 +63,7 @@ a colour profile (Display P3 and others) are converted to sRGB.
   modelling. It never scrapes the visible background.
 - Order: toned ground, underdrawing, dead colour, then body colour from far to near, big tools before small ones, shadow
   before light, modelling, drawing, glazes, accents, thick lights. Fat over lean is kept for each stroke but the thick
-  lights, which are stiff, lean white. The glaze is wiped while wet and stays in the hollows. All styles share this order.
+  lights and the paste of the form, which are stiff, lean white. The glaze is wiped while wet and stays in the hollows. All styles share this order.
 - Each brush has a goal without what is too thin for it (`src/scales.h`): a median takes a spectacle frame away and leaves the
   skin around it, where a blur would smear it into the skin. The sitter's colours and the background's never mix in it.
 - An optimization decides which brush works where on the sitter: for each place the cheapest sequence of brushes, as a shortest path, with the
@@ -119,9 +122,9 @@ The style rembrandt was set by the statistics of 39 portraits by Rembrandt, Titi
 
 ## Checks
 
-`make test` (physics, conservation, rules of the work, determinism), `tools/score.py DIR...` (butteraugli, by the program that
+`make -j6 test` (physics, conservation, rules of the work, determinism, replay of a recording, another grid, the driver), `tools/score.py DIR...` (butteraugli, by the program that
 `BUTTERAUGLI` names, and a log-polar Gabor norm; both against the painter's own goal, at a fixed scale, while the painter's judge
-works at the scale of each stroke), `tools/shoot_viewer.py` (the viewer in a headless Chrome).
+works at the scale of each stroke; and the likeness of the forms to the photograph, which the painter does not optimize), `tools/shoot_viewer.py` (the viewer in a headless Chrome).
 
 ## Watching it being painted
 
