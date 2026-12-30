@@ -128,7 +128,7 @@ EXPORT int replayOpen(int shrink, const float* optics) {
       s.stroke.load.resize(kLoadSamples);
       for (int j = 0; j < kLoadSamples * kComponents; ++j) s.stroke.load[size_t(j / kComponents)][j % kComponents] = v[j] / 65535.f;
     }
-    if (!good || tool < 0 || tool > 4 || points < 2 || points > 1000000 || s.pass < 0 || s.pass >= passes || (i && s.pass < r->steps.back().pass)) return -1;
+    if (!good || tool < 0 || tool > int(Tool::fan) || points < 2 || points > 1000000 || s.pass < 0 || s.pass >= passes || (i && s.pass < r->steps.back().pass)) return -1;
     std::vector<Point> key;
     for (int j = 0;; j += kPointStep) {
       int16_t v[2];

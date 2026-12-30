@@ -12,13 +12,31 @@
 namespace {
 struct Options {
   std::map<std::string, std::string> v = {
-      {"photo", ""},      {"masks", ""}, {"light", ""}, {"over", ""}, {"cover", ""},   {"out", "out"},     {"data", "data/pigments.csv"}, {"support", "linen"},
+      {"photo", ""},      {"masks", ""}, {"light", ""}, {"over", ""}, {"cover", ""}, {"drawn", ""}, {"relief", ""}, {"rise", "0.002"}, {"side", "-1"},   {"out", "out"},     {"data", "data/pigments.csv"}, {"support", "linen"},
       {"primed", "1"},    {"palette", "auto"}, {"knife", "background"}, {"height", "0.4"},    {"strokes", "10000"},
       {"depth", "0.6"},   {"seed", "1"},   {"varnish", "-1"}, {"stages", "0"},              {"frames", "0"}, {"reduce", "1"}, {"eye", "0.1"}, {"patience", "0.05"}, {"lamp", "0.5"}, {"goal", "0"}, {"scales", "1"}, {"style", "classical"}, {"freedom", "-1"}, {"abstraction", "-1"}};
   const std::string& operator[](const std::string& k) const { return v.at(k); }
   float number(const std::string& k) const { return std::stof(v.at(k)); }
 };
 
+// One stroke a line: group tool width_px thickness_m medium cover own shift r g b points x y x y ...
+std::vector<DrawnStroke> readDrawn(const std::string& path) {
+  std::vector<DrawnStroke> all;
+  if (path.empty()) return all;
+  std::ifstream f(path);
+  if (!f) throw std::runtime_error("cannot read " + path);
+  int group, tool, own, n;
+  while (f >> group) {
+    DrawnStroke d;
+    f >> tool >> d.width >> d.thickness >> d.medium >> d.cover >> own >> d.shift >> d.colour.x >> d.colour.y >> d.colour.z >> n;
+    if (!f || group < 1 || group >= kDrawnGroups || tool < 0 || tool > int(Tool::fan) || n < 2 || n > 100000) throw std::runtime_error("bad stroke in " + path);
+    d.group = group, d.tool = Tool(tool), d.own = own != 0, d.path.resize(size_t(n));
+    for (Point& p : d.path) f >> p.x >> p.y;
+    if (!f) throw std::runtime_error("bad stroke in " + path);
+    all.push_back(d);
+  }
+  return all;
+}
 void savePiles(const std::string& path, const Painter& painter, const PaintSet& paints) {
   std::ofstream f(path);
   f << "pass,oklab_l,oklab_a,oklab_b,mixing_error,medium";
@@ -106,15 +124,30 @@ int main(int argc, char** argv) try {
     for (size_t i = 0; i < l.d.size(); ++i) lamp.d[i] = l.d[i].x;
   }
   ColorImage over;
-  Plane cover;
+  Plane cover, loose;
   if (!o["over"].empty() && !o["cover"].empty()) {
     over = readPng(o["over"]);
     const ColorImage c = readPng(o["cover"]);
     if (over.w != photo.w || over.h != photo.h || c.w != photo.w || c.h != photo.h) throw std::runtime_error("the photo and its thin things differ in size");
-    cover = Plane(c.w, c.h);
-    for (size_t i = 0; i < c.d.size(); ++i) cover.d[i] = c.d[i].x;
+    cover = loose = Plane(c.w, c.h);  // red: all of it; green: without what the drawn strokes make
+    for (size_t i = 0; i < c.d.size(); ++i) cover.d[i] = c.d[i].x, loose.d[i] = c.d[i].y;
   }
-  const Scene scene = lookAt(photo, masks, paints, o.number("depth"), style, lamp, over, cover);
+  const std::vector<DrawnStroke> drawn = readDrawn(o["drawn"]);
+  Scene scene = lookAt(photo, masks, paints, o.number("depth"), style, lamp, over, cover, loose, drawn);
+  if (!o["relief"].empty()) {  // red: the form, green: the details, both as a share of `rise` (m); blue: where the cloth stays in view
+    const ColorImage r = readPng(o["relief"]);
+    if (r.w != photo.w || r.h != photo.h) throw std::runtime_error("the photo and the map of the heights differ in size");
+    scene.form = scene.detail = scene.weave = Plane(r.w, r.h);
+    float most[3] = {};
+    for (size_t i = 0; i < r.d.size(); ++i) {
+      scene.form.d[i] = r.d[i].x * o.number("rise"), scene.detail.d[i] = r.d[i].y * o.number("rise"), scene.weave.d[i] = r.d[i].z;
+      most[0] = std::max(most[0], r.d[i].x), most[1] = std::max(most[1], r.d[i].y), most[2] = std::max(most[2], r.d[i].z);
+    }
+    scene.form = blur(scene.form, 1.5f), scene.detail = blur(scene.detail, 0.7f);  // the file has steps of 1/255
+    if (most[0] <= 0) scene.form = Plane();
+    if (most[1] <= 0) scene.detail = Plane();
+    if (most[2] <= 0) scene.weave = Plane();
+  }
   const std::string out = o["out"];
   {
     ColorImage t(photo.w, photo.h);
@@ -129,11 +162,12 @@ int main(int argc, char** argv) try {
   Painter painter(canvas, scene, mixer, style, seed);
   Light light;
   light.varnish = 0;
+  if (o.number("side") > 0) light.azimuth = 3.14159265f - light.azimuth;  // hung so that the lamp comes from where the painted light comes from
   const int shrink = std::max(1, int(o.number("reduce")));
   const bool stages = o["stages"] != "0";
   painter.eye = o.number("eye");
   painter.patience = std::clamp(o.number("patience"), 0.f, 0.49f);  // from 0.5 on no brush would start
-  painter.lamp = o.number("lamp");
+  painter.lamp = o.number("lamp"), painter.side = o.number("side") > 0 ? 1.f : -1.f;
   painter.every = size_t(o.number("frames"));
   int stage = 0, frame = 0;
   const Canvas wood = Palette::emptyBoard(paints, seed + 5);
@@ -175,14 +209,24 @@ int main(int argc, char** argv) try {
   // Payment is by the stroke. What a layer does not need goes on to the later ones.
   std::vector<Pass> layers = painter.layers(o["knife"]);
   const size_t before = painter.records.size();
-  const size_t paid = size_t(std::max(1.f, o.number("strokes")));
+  size_t paid = size_t(std::max(1.f, o.number("strokes"))), kept = std::min(scene.drawn.size(), paid);  // kept for the drawn strokes
+  paid -= kept;
   float shares = 0;
   for (const Pass& p : layers) shares += p.share;
   for (size_t i = 0; i < layers.size(); ++i) {
+    if (layers[i].drawn) {
+      const size_t had = painter.records.size();
+      painter.run(layers[i], scene.drawn.size());
+      paid += painter.records.size() - had;
+      saveStage(layers[i].name);
+      continue;
+    }
     const size_t made = painter.records.size() - before;
     if (o["scales"] != "0") painter.decide(layers, i, paid - std::min(paid, made));
     const Pass& p = layers[i];
-    painter.run(p, size_t(double(paid - std::min(paid, made)) * std::min(1.f, p.share / shares) + 0.5));
+    size_t quota = size_t(double(paid - std::min(paid, made)) * std::min(1.f, p.share / shares) + 0.5);
+    if (p.coat) quota = std::max(quota, (paid - std::min(paid, made)) / 20);  // the background must be covered: nobody corrects it later. It stops when it is
+    painter.run(p, quota);
     shares -= p.share;
     saveStage(p.name);
   }
@@ -205,6 +249,7 @@ int main(int argc, char** argv) try {
   z.d = canvas.relief;
   std::vector<float> sorted = z.d;
   std::sort(sorted.begin(), sorted.end());
+  if (!scene.form.d.empty()) std::printf("form: %.2e m off the wanted height (3-norm)\n", painter.lacking());
   const float lo = sorted[sorted.size() / 1000], hi = sorted[sorted.size() - 1 - sorted.size() / 1000];
   writePng16(out + "/height.png", z, lo, hi);
   std::printf("relief: %.2e m .. %.2e m (0.1 %% .. 99.9 %%)\n", lo, hi);
@@ -214,7 +259,7 @@ int main(int argc, char** argv) try {
   {
     std::ofstream f(out + "/strokes.csv");
     f << "number,pass,tool,width_m,thickness_m,medium,length_m,x_m,y_m\n";
-    static const char* tools[] = {"flat", "filbert", "round", "soft", "knife"};
+    static const char* tools[] = {"flat", "filbert", "round", "soft", "knife", "rigger", "fan"};
     for (size_t i = 0; i < painter.records.size(); ++i) {
       const auto& r = painter.records[i];
       f << i << ',' << r.pass << ',' << (r.stroke.scrape ? "scraping " : r.stroke.clean ? "clean " : r.stroke.streaked ? "streaked " : "") << tools[int(r.stroke.tool)] << ',' << r.stroke.width * canvas.pixel << ','

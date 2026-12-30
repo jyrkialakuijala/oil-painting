@@ -12,6 +12,9 @@ build/test: $(CORE) tests/test.cpp
 	$(CXX) $(CXXFLAGS) -Isrc $^ -lpng -o $@
 build/replay_test: tests/replay_test.cpp src/replay.cpp build/canvas.o build/tools.o build/image.o
 	$(CXX) $(CXXFLAGS) -Isrc $(filter-out %.h,$^) -o $@
+# A sheet with the same strokes by each brush: build/swatches data/pigments.csv sheet.png
+build/swatches: tools/swatches.cpp $(CORE)
+	$(CXX) $(CXXFLAGS) -Isrc $^ -lpng -o $@
 # The engine for the viewer's timeline. The compiled file is kept in tools/, so that Emscripten is needed only to change it.
 replay: tools/replay.wasm
 tools/replay.wasm: $(addprefix src/,replay.cpp canvas.cpp tools.cpp image.cpp canvas.h tools.h image.h paint.h spectrum.h rng.h recording.h)
@@ -22,6 +25,7 @@ build:
 test: build/test
 	build/test data/pigments.csv
 	python3 tests/test_outline.py
+	python3 tests/test_photo.py
 models: models/face_detection_yunet_2023mar.onnx models/depth_anything_v2_small.onnx
 # Pinned revisions, checked; a broken download never gets its final name.
 YUNET = https://media.githubusercontent.com/media/opencv/opencv_zoo/f12e12798e8314f7c074a6656816c048dcc95b7a/models/face_detection_yunet/face_detection_yunet_2023mar.onnx

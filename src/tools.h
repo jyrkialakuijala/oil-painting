@@ -7,7 +7,7 @@
 
 constexpr int kLoadSamples = 8;  // places across a brush whose paint is followed
 
-enum class Tool { flat, filbert, round, soft, knife };
+enum class Tool { flat, filbert, round, soft, knife, rigger, fan };  // the numbers are in the recordings: new ones at the end
 
 struct Point {
   float x, y;
@@ -57,6 +57,23 @@ class Undo {
 
 // Points at equal steps (pixels) along a smooth (Catmull-Rom) curve through the control points.
 std::vector<Point> smoothPath(const std::vector<Point>& control, float step);
+
+// How a brush is built and how the hand leads it. Lengths are in widths of the brush.
+struct BrushMake {
+  float thick;    // depth of the bundle of hairs, against its width
+  float point;    // how much later the hairs at the rim touch: 0 a straight edge .. 1 a fine point
+  float shape;    // exponent of that along the radius: high = only the corners are rounded
+  float drag;     // how far the tips trail behind the ferrule under full pressure
+  float splay;    // widening under full pressure
+  float set, lift;  // way from the first touch to full pressure, and from there to the last touch
+  float furrow;   // differences of load between tufts
+  float tuft;     // width of a tuft, m: hog bristles stick together in coarse tufts, sable in fine ones
+  float follow;   // 0..1: how readily a tip follows the surface: stiff hairs ride on the ridges
+  float pickup;   // share of wet paint under it that a hair takes along
+  float gaps;     // share of the width without hairs (a fan)
+  float even;     // paint that flows between neighbouring hairs, per width of way
+};
+const BrushMake& brushOf(Tool tool);
 
 // Makes the stroke. Returns the paint left by the tool minus the paint picked up, in m * pixel (volume / pixel area).
 double apply(Canvas& canvas, const Stroke& stroke, Undo& undo);

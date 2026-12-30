@@ -11,6 +11,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 a = argparse.ArgumentParser(description=__doc__)
 a.add_argument("directory")
 a.add_argument("--rows", type=int, default=1500)
+a.add_argument("--side", type=int, default=-1, help="the lamp at the start: -1 upper left, 1 upper right")
 a.add_argument("--palette", action="store_true")
 o = a.parse_args()
 if o.rows < 8:
@@ -58,6 +59,7 @@ while True:  # all mip levels are made here: averages of coefficients, heights a
 meta = dict(levels=levels, pixel=pixel, mean=mean.tolist(), basis=basis.tolist(), median=median, top=max(0.0015, float(height.max())))
 ok, still = cv2.imencode(".jpg", cv2.resize(cv2.imread(f"{d}/{picture}"), (round(900 * w / h), 900), interpolation=cv2.INTER_AREA), [cv2.IMWRITE_JPEG_QUALITY, 88])
 page = open(os.path.join(HERE, "viewer_template.html")).read()
+page = page.replace('step="1" value="130"', f'step="1" value="{50 if o.side > 0 else 130}"')
 page = page.replace("/*META*/null", json.dumps(meta)).replace("STILL_BASE64", base64.b64encode(still).decode())
 page = page.replace("DATA_BASE64", base64.b64encode(gzip.compress(b"".join(blob), 6)).decode())
 def packed(path):

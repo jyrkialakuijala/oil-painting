@@ -10,7 +10,7 @@
 
 #include "tools.h"
 
-constexpr uint32_t kRecordingMagic = 0x324c494f;  // "OIL2"; to be changed with the format or with what a stroke does
+constexpr uint32_t kRecordingMagic = 0x334c494f;  // "OIL3"; to be changed with the format or with what a stroke does
 constexpr int kPointStep = 6;
 constexpr float kPointScale = 8;
 inline const char* const kSupports[] = {"linen", "cotton", "board"};

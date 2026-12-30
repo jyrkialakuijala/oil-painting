@@ -71,7 +71,7 @@ int main(int argc, char** argv) {
   }
   {  // the order of the work, on a format where all the brushes are used
     Canvas large(1500, 2000, 2e-4f, paints);
-    Scene scene{ColorImage(1500, 2000), Plane(1500, 2000), Plane(1500, 2000), Image<uint8_t>(1500, 2000), 3, {}, {}, {}};
+    Scene scene{ColorImage(1500, 2000), Plane(1500, 2000), Plane(1500, 2000), Image<uint8_t>(1500, 2000), 3, {}, {}, {}, {}, {}};
     const Painter painter(large, scene, mixer, styleByName("classical"), 1);
     const auto passes = painter.layers("background");
     const char* wanted[] = {"underdrawing", "dead colour, broad", "dead colour, drawing", "masses 0", "scraping", "masses 1", "masses 2", "planes 1",
@@ -93,7 +93,7 @@ int main(int argc, char** argv) {
   canvas.prepareSupport("linen", true, 3);
   Undo undo;
   auto volume = [&] { return canvas.wetVolume() / (canvas.pixel * canvas.pixel); };
-  for (Tool tool : {Tool::flat, Tool::filbert, Tool::round, Tool::soft, Tool::knife}) {
+  for (Tool tool : {Tool::flat, Tool::filbert, Tool::round, Tool::soft, Tool::knife, Tool::rigger, Tool::fan}) {
     Stroke s;
     s.tool = tool, s.width = 24, s.thickness = 1e-4f, s.reach = 200;
     s.recipe[white] = 0.7f, s.recipe[umber] = 0.1f, s.recipe[kMedium] = 0.2f;
@@ -153,6 +153,70 @@ int main(int argc, char** argv) {
     apply(c, t, undo);
     c.dry();
     check(c.relief == relief, "and does nothing to dry paint");
+  }
+  {  // what the hand of each brush leaves: a rigger an unbroken line, bristles furrows, sable few of them, a fan separate lines
+    auto sheet = [&](Tool tool, float width, float thickness, uint64_t seed = 1) {
+      Canvas c(400, 100, 2e-4f, paints);
+      Stroke s;
+      s.tool = tool, s.width = width, s.thickness = thickness, s.reach = 800, s.seed = seed, s.recipe[umber] = 0.7f, s.recipe[kMedium] = 0.3f;
+      s.path = smoothPath({{30, 50}, {200, 50}, {370, 50}}, 0.5f);
+      undo.begin(c.wet.size());
+      apply(c, s, undo);
+      return c;
+    };
+    const Canvas line = sheet(Tool::rigger, 2, 4e-5f);
+    int gaps = 0, wide = 0;
+    for (int x = 40; x < 360; ++x) {
+      int n = 0;
+      for (int y = 0; y < 100; ++y) n += line.film[line.index(x, y)] > 1e-5f;
+      gaps += n == 0, wide = std::max(wide, n);
+    }
+    check(gaps == 0 && wide <= 4, "a rigger draws one unbroken thin line, widest place, pixels", wide);
+    auto furrows = [&](Tool tool) {  // rms depth of the furrows along the stroke, against the mean thickness
+      double all = 0;
+      for (uint64_t seed = 1; seed <= 6; ++seed) {  // no two brushes have the same tufts
+        const Canvas c = sheet(tool, 40, 1e-4f, seed);
+        double across[25] = {}, rough = 0, sum = 0;
+        for (int x = 150; x < 250; ++x)
+          for (int y = 38; y < 63; ++y) across[y - 38] += c.film[c.index(x, y)];
+        for (int y = 4; y < 21; ++y) {  // against the mean of 9 pixels: the form of the whole stroke does not count
+          double mean = 0;
+          for (int d = -4; d <= 4; ++d) mean += across[y + d] / 9;
+          rough += (across[y] - mean) * (across[y] - mean), sum += mean;
+        }
+        all += std::sqrt(rough * 17) / sum / 6;
+      }
+      return all;
+    };
+    const double flat = furrows(Tool::flat), round = furrows(Tool::round), fan = furrows(Tool::fan);
+    check(flat > 1.15 * round, "bristles leave deeper furrows than sable", flat / round);
+    check(fan > 1.3 * flat, "and a fan separate lines", fan / flat);
+  }
+  {  // smudging: a clean soft brush drawn across the border of two wet colours makes a passage of it
+    Canvas c(300, 200, 2e-4f, paints);
+    Stroke s;
+    s.width = 60, s.thickness = 1e-4f, s.reach = 800;
+    for (int side : {0, 1}) {
+      s.recipe = Mixture{}, s.recipe[side ? white : umber] = 0.8f, s.recipe[kMedium] = 0.2f;
+      s.path = smoothPath({{122.f + 56 * side, 20}, {122.f + 56 * side, 180}}, 0.5f);
+      undo.begin(c.wet.size());
+      apply(c, s, undo);
+    }
+    auto step = [&] {  // difference of lightness between the two sides, close to the border
+      double sum = 0;
+      for (int y = 80; y < 120; ++y)
+        for (int d = 6; d < 16; ++d) sum += (c.colorAt(c.index(150 + d, y)).x - c.colorAt(c.index(150 - d, y)).x) / 400;
+      return sum;
+    };
+    const double before = step();
+    Stroke t;
+    t.tool = Tool::soft, t.clean = true, t.width = 60, t.thickness = 2e-5f, t.reach = 800;
+    for (int way : {1, -1, 1}) {
+      t.path = smoothPath({{150.f - 45 * way, 100}, {150.f + 45 * way, 100}}, 0.5f);
+      undo.begin(c.wet.size());
+      apply(c, t, undo);
+    }
+    check(step() < 0.6 * before, "smudging turns a border of wet colours into a passage", step() / before);
   }
   {  // scraping: dry ridges come down, the support is not cut, and it can be undone
     Canvas c(300, 200, 2e-4f, paints);
@@ -373,6 +437,126 @@ int main(int argc, char** argv) {
     check(left < 0.12, "the hair has its colour, mean error", left);
     check(norm(small.colorAt(small.index(160, 110)) - scene.over.at(160, 110)) < 0.08, "and so has the glint", norm(small.colorAt(small.index(160, 110)) - scene.over.at(160, 110)));
     check(touched == 0, "the background beside them stays as it was", touched);
+  }
+  {  // a stroke thought out beforehand (a hair from the head to its tip): made once, whole, in its own colour
+    const int w = 200, h = 240;
+    ColorImage photo(w, h, Color{0.75f, 0.8f, 0.85f}), masks(w, h, Color{0.06f, 0, 0});
+    for (int y = 0; y < h; ++y)
+      for (int x = 0; x < w; ++x)
+        if (std::hypot(x - 100.f, y - 140.f) < 50) photo.at(x, y) = {0.5f, 0.35f, 0.25f}, masks.at(x, y) = {0.6f, 1, 1 / 255.f};
+    DrawnStroke hair;
+    hair.group = kLooseHair, hair.width = 2, hair.colour = {0.2f, 0.14f, 0.1f};
+    for (int i = 0; i <= 90; ++i) hair.path.push_back({70 - 0.5f * i, 110 - 0.004f * i * i + i});
+    const Style style = styleByName("classical");
+    Canvas small(w, h, 1e-3f, paints);
+    small.prepareSupport("linen", true, 1);
+    const Scene scene = lookAt(photo, masks, paints, 0.6f, style, Plane(), photo, Plane(w, h), Plane(w, h), {hair});
+    Painter painter(small, scene, mixer, style, 4);
+    size_t made = 0;
+    int gaps = 0, seen = 0;
+    for (const Pass& p : painter.layers("background")) {
+      std::vector<float> before;
+      for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x) before.push_back(small.colorAt(small.index(x, y)).x);
+      const size_t had = painter.records.size();
+      painter.run(p, 80);
+      if (p.drawn == kLooseHair) {
+        made = painter.records.size() - had;
+        for (const Point& q : hair.path) {
+          if (std::hypot(q.x - 100, q.y - 140) < 53) continue;
+          float most = 0;
+          for (int d = -2; d <= 2; ++d) {
+            const int x = int(q.x + 0.5f) + d, y = int(q.y + 0.5f);
+            most = std::max(most, before[size_t(y) * w + x] - small.colorAt(small.index(x, y)).x);
+          }
+          gaps += most < 0.04f, ++seen;
+        }
+      }
+      if (p.kind == Pass::light) break;
+    }
+    check(made == 1, "a drawn hair is one stroke", double(made));
+    check(seen > 40 && gaps <= 3, "without gaps from the head to its tip, points without paint", gaps);
+  }
+  {  // the knife on a slope: ridges come off, the slope stays; with paint it fills a crack up to the surface
+    Canvas c(200, 200, 2e-4f, paints);
+    c.prepareSupport("board", true, 3);
+    auto plane = [](int x) { return 1e-3f + 0.15f * 2e-4f * x; };
+    for (int y = 0; y < 200; ++y)
+      for (int x = 0; x < 200; ++x) c.relief[c.index(x, y)] = plane(x) + (y % 12 < 2 ? 6e-5f : 0.f);
+    const std::vector<float> before = c.relief;
+    Stroke s;
+    s.tool = Tool::knife, s.clean = s.scrape = true, s.width = 40, s.thickness = 1e-4f, s.path = smoothPath({{100, 20}, {100, 180}}, 0.5f);
+    undo.begin(c.wet.size()), apply(c, s, undo);
+    double ridge = 0, side = 0;
+    for (int y = 60; y < 144; ++y)
+      for (int x = 92; x < 108; ++x) {
+        const double gone = before[c.index(x, y)] - c.relief[c.index(x, y)];
+        (y % 12 < 2 ? ridge : side) += gone / (16 * (y % 12 < 2 ? 14 : 70));
+      }
+    check(ridge > 2e-5 && side < 0.2 * ridge, "a tilted blade takes the ridges and leaves the slope, m of the ridge", ridge);
+    c.relief = before;
+    for (int y = 0; y < 200; ++y)
+      for (int x = 0; x < 200; ++x) c.relief[c.index(x, y)] = plane(x) - (x >= 98 && x < 102 ? 3e-4f : 0.f);
+    s.clean = s.scrape = false, s.thickness = 6e-5f, s.reach = 1000,  // more paint than the crack takes
+    s.recipe[white] = 0.9f, s.recipe[kMedium] = 0.1f;
+    undo.begin(c.wet.size());
+    const double given = apply(c, s, undo), got = c.wetVolume() / (double(c.pixel) * c.pixel);
+    double left = 0;
+    for (int y = 80; y < 120; ++y)
+      for (int x = 98; x < 102; ++x) left += (plane(x) - c.relief[c.index(x, y)] - c.film[c.index(x, y)]) / 160;
+    check(left < 1e-4, "paint from the knife goes down into a crack of 3e-4 m, m left", left);
+    check(std::fabs(given - got) < 2e-3 * got, "and none is lost", (given - got) / got);
+  }
+  {  // paint built up on purpose: a nose on a face stands as high as wanted; in one corner the linen stays in view
+    const int w = 240, h = 300;
+    ColorImage photo(w, h), masks(w, h);
+    for (int y = 0; y < h; ++y)
+      for (int x = 0; x < w; ++x) {
+        const bool in = std::hypot((x - 120) / 70.f, (y - 160) / 100.f) < 1;
+        photo.at(x, y) = in ? Color{0.8f, 0.62f, 0.5f} : Color{0.45f, 0.5f, 0.55f};
+        masks.at(x, y) = {in ? 0.6f : 0.06f, in ? 1.f : 0.f, in ? 1 / 255.f : 0.f};
+      }
+    const Style style = styleByName("classical");
+    Scene scene = lookAt(photo, masks, paints, 0.f, style);
+    auto rise = [](int x, int y) { return 8e-4f * std::exp(-0.5f * (std::pow((x - 120) / 14.f, 2.f) + std::pow((y - 160) / 30.f, 2.f))); };
+    scene.form = scene.weave = Plane(w, h);
+    for (int y = 0; y < h; ++y)
+      for (int x = 0; x < w; ++x) scene.form.at(x, y) = rise(x, y), scene.weave.at(x, y) = std::hypot(x, y) < 70;
+    auto work = [&](Canvas& c, const Scene& scene) {
+      c.prepareSupport("linen", true, 7);
+      Painter painter(c, scene, mixer, style, 4);
+      painter.tone({{"Raw Umber", 1.f}}, 1.6e-5f, 0.6f);
+      for (const Pass& p : painter.layers("background")) painter.run(p, p.kind == Pass::build ? 200 : 60);
+      c.dry();
+    };
+    Canvas built(w, h, 2e-4f, paints), plain(w, h, 2e-4f, paints);
+    Scene without = scene;
+    without.form = without.weave = Plane();
+    work(built, scene), work(plain, without);
+    auto mean = [&](const Canvas& c, int x0, int y0, int x1, int y1) {
+      double s = 0;
+      for (int y = y0; y < y1; ++y)
+        for (int x = x0; x < x1; ++x) s += c.relief[c.index(x, y)] / double((x1 - x0) * (y1 - y0));
+      return s;
+    };
+    const double nose = mean(built, 116, 150, 124, 170) - mean(built, 70, 150, 80, 170), flat = mean(plain, 116, 150, 124, 170) - mean(plain, 70, 150, 80, 170);
+    check(nose - flat > 6e-4 && nose - flat < 1e-3, "the nose stands higher than without a wanted form by the wanted 8e-4 m or nearly", nose - flat);
+    // How much of the pattern of the threads is left in the surface: the slope of a line through (support, relief).
+    auto threads = [&](const Canvas& c, int x0, int y0) {
+      double a = 0, b = 0;
+      for (int y = y0; y < y0 + 36; ++y)
+        for (int x = x0; x < x0 + 36; ++x) {
+          auto fine = [&](const std::vector<float>& v) {
+            return 4 * v[c.index(x, y)] - v[c.index(x - 1, y)] - v[c.index(x + 1, y)] - v[c.index(x, y - 1)] - v[c.index(x, y + 1)];
+          };
+          a += double(fine(c.support)) * fine(c.relief), b += double(fine(c.support)) * fine(c.support);
+        }
+      return a / b;
+    };
+    const double corner = threads(built, 6, 6), covered = threads(plain, 6, 6);
+    // The toned ground alone, a fluid wash that runs into the hollows, leaves 0.29.
+    check(corner > 1.4 * covered && corner > 0.06, "the weave shows in the thin corner, share of its relief", corner);
+    std::printf("      (%.2f where the paint is as thick as elsewhere)\n", covered);
   }
   {  // goals by scale: a thin dark line (a spectacle frame) on skin, beside a large dark form
     const int w = 200, h = 160;

@@ -7,6 +7,9 @@ Finds the face and the sitter, decides where the finish goes, and runs the C++ p
 import argparse, glob, hashlib, io, json, os, shutil, subprocess, sys, time
 import cv2
 import numpy as np
+from cleaning import quiet, to_bytes
+from eyes import KINDS, paint_eyes
+from relief import bare_corner, heights
 from outline import outline
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -174,16 +177,22 @@ def painting_order(near, subject, things=3):
     return np.where(inside, np.maximum(small, 1), 0).astype(np.uint8)
 
 
+def lamp_side(face, bgr):
+    """+1: the lamp is at the right, -1: at the left; it is on the side that is lighter already."""
+    x, y, fw, fh = face[0]
+    grey = cv2.GaussianBlur(cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY).astype(np.float32), (0, 0), 0.1 * fw)
+    row = grey[int(np.clip(y + 0.55 * fh, 0, bgr.shape[0] - 1))]
+    left, right = (float(row[int(np.clip(x + t * fw, 0, bgr.shape[1] - 1))]) for t in (0.25, 0.75))
+    return 1 if right > 1.08 * left else -1
+
+
 def lamp_map(near, subject, face, bgr):
     """How much light of one lamp, high at one side, each place gets (0..1): the sitter by the form of the depth map; the
     background behind the head a glow on the side away from the lamp. The lamp is on the side that is lighter already."""
     h, w = subject.shape
     yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
     x, y, fw, fh = face[0]
-    grey = cv2.GaussianBlur(cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY).astype(np.float32), (0, 0), 0.1 * fw)
-    row = grey[int(np.clip(y + 0.55 * fh, 0, h - 1))]
-    left, right = (float(row[int(np.clip(x + t * fw, 0, w - 1))]) for t in (0.25, 0.75))
-    side = 1 if right > 1.08 * left else -1
+    side = lamp_side(face, bgr)
     glow = np.exp(-0.5 * (((xx - x - fw * (0.5 - 1.1 * side)) / (1.1 * fw)) ** 2 + ((yy - y - 0.55 * fh) / (1.2 * fh)) ** 2))
     if near is None:
         return glow
@@ -227,10 +236,36 @@ def importance_map(shape, face, subject):
     imp = np.maximum(imp, head * (0.35 + 0.65 * subject))
     for e in p[:2]:
         imp = np.maximum(imp, spot(e[0], e[1] - 0.02 * fh, 0.17 * fw, 0.10 * fh, 1.0))
-    imp = np.maximum(imp, spot(p[2, 0], p[2, 1], 0.15 * fw, 0.10 * fh, 0.80))
+    imp = np.maximum(imp, spot(p[2, 0], p[2, 1], 0.17 * fw, 0.11 * fh, 0.92))
     mouth = p[3:].mean(0)
-    imp = np.maximum(imp, spot(mouth[0], mouth[1], 0.26 * fw, 0.11 * fh, 0.95))
+    imp = np.maximum(imp, spot(mouth[0], mouth[1], max(0.24 * fw, 0.72 * float(np.hypot(*(p[4] - p[3])))), 0.11 * fh, 1.0))
     return np.clip(imp, 0, 1)
+
+
+FLAT, FILBERT, ROUND, SOFT, KNIFE, RIGGER, FAN = range(7)  # tools.h
+HEAD_HAIR, EYES, LOOSE_HAIR, GLOW = 1, 2, 3, 4  # painter.h
+
+
+def write_drawn(path, hairs, eye_strokes, u):
+    """The strokes that are thought out beforehand, one a line, as main.cpp reads them."""
+    rng = np.random.Generator(np.random.PCG64(2))
+    fine = max(1.6, 1.1 * u)  # points: the finest brush that the grid can show
+    lines = []
+    def add(group, tool, width, thickness, medium, cover, own, shift, bgr, points):
+        points = np.asarray(points)[::3] if len(points) > 12 else np.asarray(points)
+        rgb = " ".join(f"{v:.4f}" for v in (bgr[::-1] if bgr is not None else (0, 0, 0)))
+        lines.append(f"{group} {tool} {width:.2f} {thickness:.3g} {medium:.2f} {cover:.3f} {int(own)} {shift:.3f} {rgb} {len(points)} " + " ".join(f"{v:.2f}" for v in points.ravel()))
+    for points, differs in hairs.get("head", []):
+        add(HEAD_HAIR, RIGGER, fine * rng.uniform(1.0, 1.7), 3.5e-5, 0.38, 0.8, False, differs, None, points)
+    for tool, width, thickness, medium, shift, points in eye_strokes:
+        add(EYES, tool, width, thickness, medium, 1.0, False, shift, None, points)
+    for points, colour, cover, shines in hairs.get("loose", []):
+        add(LOOSE_HAIR, RIGGER, fine * rng.uniform(1.0, 1.35), 3.5e-5, 0.42, cover, True, 0, colour, points)
+        if shines is not None:  # another brush, with light paint, goes over the stretch that shines
+            add(GLOW, RIGGER, fine, 4.5e-5, 0.30, 0.9, True, 0, shines[1], shines[0])
+    with open(path, "w") as f:
+        f.write("\n".join(lines) + ("\n" if lines else ""))
+    return len(lines)
 
 
 def main():
@@ -254,6 +289,12 @@ def main():
     a.add_argument("--freedom", type=float, default=-1, help="0..1: the photograph rules .. it is only a guideline (default: by style)")
     a.add_argument("--abstraction", type=float, default=-1, help="0..1: how freely the background is painted (default: by style)")
     a.add_argument("--eye", type=float, default=0.1, help="weight of the layered (butteraugli-like) judge of each stroke; 0: colour only")
+    a.add_argument("--eyes", type=float, default=0.75, help="0..1: how far the eyes are worked out: more colour, light through the iris, a catchlight (0: as in the photograph)")
+    a.add_argument("--eye-colour", choices=["auto", *KINDS], default="auto")
+    a.add_argument("--irises", help="x,y,x,y: the middles of the irises in points of the photograph, the left one in the picture first, if they are not found")
+    a.add_argument("--relief", type=float, default=1, help="0..2: how high the paint is built up on purpose: nose, jaw, folds, spectacles (0: only as the strokes leave it)")
+    a.add_argument("--weave", choices=["auto", "none", "corner"], default="auto", help="a corner painted so thinly that the cloth shows: in two of three paintings, by the seed (auto), never, or always")
+    a.add_argument("--keep-noise", action="store_true", help="paint the noise and the colour bands of the camera too")
     a.add_argument("--goal", action="store_true", help="only make the goal, target.png, and stop")
     a.add_argument("--no-viewer", action="store_true", help="do not make viewer.html")
     o = a.parse_args()
@@ -281,6 +322,10 @@ def main():
     if face is not None:
         box, points = face
         face = np.array([(box[0] - dx) * s, (box[1] - dy) * s, box[2] * s, box[3] * s]), (points - [dx, dy]) * s
+    if not o.keep_noise:
+        clean = quiet(bgr)
+        print(f"noise and bands of the camera taken out: {np.abs(clean - bgr).mean():.2f} levels of 255 in the mean")
+        bgr = to_bytes(clean, o.seed)
     near = nearness(bgr)
     if near is None:
         subject = sitter_mask(bgr, face)
@@ -294,19 +339,41 @@ def main():
     subject = subject.astype(np.float32)
     if near is not None:
         subject = refine_outline(bgr, subject).astype(np.float32)
-    subject, cover, over = outline(bgr, subject, face)
+    hairs = {}
+    subject, cover, over = outline(bgr, subject, face, hairs)
+    rest = hairs.get("rest", cover)
     if (cover > 0.3).any():
         print(f"thin things before the background (hair, spectacles, jewellery): {100 * (cover > 0.3).mean():.2f} % of the picture")
-    order = painting_order(near, subject)
+    order, eye_strokes = painting_order(near, subject), []
     print(f"things from far to near, share of the picture: {np.round(np.bincount(order.ravel()) / order.size, 2).tolist()}")
     masks = np.stack([order / 255, subject, importance_map(subject.shape, face, subject)], -1)  # b, g, r
     if face is not None:
-        cv2.imwrite(os.path.join(out, "light.png"), cv2.cvtColor(np.round(lamp_map(near, subject, face, bgr) * 255).astype(np.uint8), cv2.COLOR_GRAY2BGR))
+        lamp = lamp_map(near, subject, face, bgr)
+        cv2.imwrite(os.path.join(out, "light.png"), cv2.cvtColor(np.round(lamp * 255).astype(np.uint8), cv2.COLOR_GRAY2BGR))
+        at = None
+        if o.irises:
+            v = np.array([float(t) for t in o.irises.split(",")])
+            if len(v) != 4:
+                a.error("--irises needs four numbers")
+            at = (v.reshape(2, 2) - [dx, dy]) * s
+        eyes_done, eye_strokes, word = paint_eyes(bgr, face[1], lamp_side(face, bgr), o.eyes, None if o.eye_colour == "auto" else o.eye_colour, at)
+        print(word)
+        bgr = to_bytes(eyes_done, o.seed + 1) if eye_strokes else bgr
+    form, detail = heights(bgr, near, subject, face, min(2.0, max(0.0, o.relief)))
+    weave, corner = np.zeros_like(form), ""
+    if o.weave != "none" and o.support != "board":
+        weave, corner = bare_corner(masks[..., 2], subject, o.seed, o.weave == "corner")
+    rise = max(1e-4, float(form.max()), float(detail.max()))
+    cv2.imwrite(os.path.join(out, "relief.png"), np.round(np.stack([weave, detail / rise, form / rise], -1) * 255).astype(np.uint8))
+    print(f"relief: the form up to {form.max():.1e} m, details up to {detail.max():.1e} m; " + (f"the cloth stays in view at the {corner}" if corner else "no bare corner"))
+    side = lamp_side(face, bgr) if face is not None else -1
+    count = write_drawn(os.path.join(out, "drawn.txt"), hairs, eye_strokes, 0.001 * o.rows)
+    print(f"drawn beforehand: {len(hairs.get('head', []))} hairs on the head, {len(hairs.get('loose', []))} loose ones from the head to the tip, {len(eye_strokes)} touches in the eyes, {count} strokes")
     cv2.imwrite(os.path.join(out, "photo.png"), bgr)
     cv2.imwrite(os.path.join(out, "over.png"), over)
-    cv2.imwrite(os.path.join(out, "cover.png"), cv2.cvtColor(np.round(cover * 255).astype(np.uint8), cv2.COLOR_GRAY2BGR))
+    cv2.imwrite(os.path.join(out, "cover.png"), np.round(np.stack([rest, rest, cover], -1) * 255).astype(np.uint8))
     cv2.imwrite(os.path.join(out, "masks.png"), np.round(masks * 255).astype(np.uint8))
-    subprocess.run([os.path.join(HERE, "build", "oilpaint"), "--photo", f"{out}/photo.png", "--masks", f"{out}/masks.png", "--over", f"{out}/over.png", "--cover", f"{out}/cover.png", "--light", f"{out}/light.png" if face is not None else "", "--out", out,
+    subprocess.run([os.path.join(HERE, "build", "oilpaint"), "--photo", f"{out}/photo.png", "--masks", f"{out}/masks.png", "--over", f"{out}/over.png", "--cover", f"{out}/cover.png", "--drawn", f"{out}/drawn.txt", "--relief", f"{out}/relief.png", "--rise", str(rise), "--side", str(side), "--light", f"{out}/light.png" if face is not None else "", "--out", out,
                     "--data", os.path.join(HERE, "data", "pigments.csv"), "--support", o.support, "--primed", "0" if o.raw else "1",
                     "--palette", o.palette, "--knife", o.knife, "--height", str(o.height), "--strokes", str(o.strokes),
                     "--depth", str(o.depth), "--varnish", str(o.varnish), "--seed", str(o.seed),
@@ -317,7 +384,7 @@ def main():
         subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-framerate", "30", "-i", f"{out}/frames/%05d.png",
                         "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2,tpad=stop_mode=clone:stop_duration=3", "-pix_fmt", "yuv420p", "-crf", "18", f"{out}/film.mp4"], check=True)
     if not o.no_viewer:
-        subprocess.run([sys.executable, os.path.join(HERE, "tools", "make_viewer.py"), out], check=True)
+        subprocess.run([sys.executable, os.path.join(HERE, "tools", "make_viewer.py"), out, "--side", str(side)], check=True)
         subprocess.run([sys.executable, os.path.join(HERE, "tools", "make_viewer.py"), out, "--rows", "1000", "--palette"], check=True)
     print(f"painting: {out}/painting.png, {time.time() - started:.0f} s")
 

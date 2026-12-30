@@ -6,6 +6,8 @@ what is thin is taken out as a layer of its own, with its own colour freed from 
 import cv2
 import numpy as np
 
+from strands import WaysToTheHead, lay, line_strength, on_the_head, rooted, strands
+
 
 def oklab(bgr):
     x = bgr[..., ::-1].astype(np.float32) / 255
@@ -44,12 +46,17 @@ def medians(lab, r):
                      for i, (o, g) in enumerate(((0, 255), (0.25, 510), (0.25, 510)))], -1)
 
 
+def medians_bgr(bgr, r):
+    return cv2.medianBlur(bgr, 2 * int(r) + 1).astype(np.float32) / 255
+
+
 def ellipse(r):
     return cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * int(r) + 1, 2 * int(r) + 1))
 
 
-def outline(bgr, subject, face=None):
-    """Returns the mask of what is dense, the cover (0..1) of the thin things outside it, and their colours (b, g, r)."""
+def outline(bgr, subject, face=None, hairs=None):
+    """Returns the mask of what is dense, the cover (0..1) of the thin things outside it, and their colours (b, g, r).
+    `hairs`, a dictionary, gets what is to be drawn hair by hair: "loose", "head", and "rest", the cover without them."""
     h, w = subject.shape
     none = subject, np.zeros((h, w), np.float32), bgr
     u = 0.001 * h
@@ -85,6 +92,7 @@ def outline(bgr, subject, face=None):
     for i in range(1, n):  # holes
         if stats[i, cv2.CC_STAT_AREA] < 0.002 * h * w and not (sky > 0)[label == i].any():
             solid[label == i] = 1
+    chin = int(face[0][1] + 0.65 * face[0][3]) if face is not None else h
     # Thin things: joined to the sitter, or small glints close to it; what runs on into the background belongs there.
     reach = cv2.distanceTransform(1 - solid, cv2.DIST_L2, 5)
     limit = 110 * u
@@ -141,6 +149,8 @@ def outline(bgr, subject, face=None):
     strange = np.bincount(label.ravel(), (foreign * thin).ravel(), n) / total
     good = (strong > 3 * u * u) & (farthest < limit - 2) & (unrest < 0.022)  # houses and leaves glitter too
     good &= (alike & (nearest < 5 * u) & (sharp > 0.18)) | ((nearest < 14 * u) & (size < 250 * u * u) & beside_face & (sharp > 0.45) & (strange > 0.5))
+    # A long level bar is a shelf, a blind or the water: hair falls or curls.
+    good &= ~(alike & (stats[:, 2] > 40 * u) & (stats[:, 2] > 6 * stats[:, 3]))
     good[0] = False
     chosen = good[label]
     chosen |= rim & (cv2.dilate(chosen.astype(np.uint8), ellipse(3 * u)) > 0)  # and its root
@@ -152,5 +162,42 @@ def outline(bgr, subject, face=None):
     own_colour = spread(photo, (thin * middle ** 6).astype(np.float32), [1.2 * u, 3 * u, 8 * u])
     colour = np.where(alike[..., None], beside, own_colour)
     thin = np.where(thin > 0, np.where(alike, np.clip(share, 0.6 * thin, 1), np.maximum(thin, middle.clip(0, 1) ** 1.5)), 0).astype(np.float32)
+    # The colour of the hair: the upper part of the sitter's rim, down to the eyes.
+    depth = cv2.distanceTransform(solid, cv2.DIST_L2, 5)
+    top = np.nonzero(solid.any(1))[0][0]
+    eyes = int(face[1][:2, 1].mean()) if face is not None else top + (h - top) // 4
+    rim_hair = photo[:max(eyes, top + 1)][((depth > 4 * u) & (depth < 22 * u))[:max(eyes, top + 1)]]
+    hair = np.median(rim_hair, 0) if len(rim_hair) else np.median(photo[solid > 0], 0)
+    # Hair by hair, each from the head to its tip.
+    light, rest = lab[..., 0], thin
+    both = line_strength(light, u)
+    smooth_lab = cv2.GaussianBlur(lab, (0, 0), 4 * u)
+    hair_lab = np.median(smooth_lab[:max(eyes, top + 1)][((depth > 4 * u) & (depth < 22 * u))[:max(eyes, top + 1)]], 0)
+    if face is not None:
+        (x, y, fw, fh), nose = face[0], face[1][2]
+        skin = np.median(smooth_lab[int(max(0, nose[1] - 0.08 * fh)):int(nose[1] + 0.08 * fh) + 1, int(max(0, nose[0] - 0.25 * fw)):int(nose[0] + 0.25 * fw) + 1].reshape(-1, 3), 0)
+        haired = np.linalg.norm(smooth_lab - hair_lab, axis=-1) < np.linalg.norm(smooth_lab - skin, axis=-1)
+    else:
+        haired = np.ones((h, w), bool)
+    haired &= solid > 0
+    haired[chin:] = False
+    roots = haired & (depth < 14 * u)
+    found = strands(light, both, solid, reach, restless, chin, u)
+    lines = rooted(found, WaysToTheHead(both, roots, solid, reach, eyes, u), solid, u, np.random.Generator(np.random.PCG64(1))) if found and roots.any() else []
+    loose, traced = lay(lines, photo, lin(medians_bgr(bgr, 13 * u)), light, hair, u)
+    if lines:
+        # Of what the cover has found, the hairs that have a line now are left to it.
+        drawn = cv2.dilate((traced > 0.2).astype(np.uint8), ellipse(4 * u)) > 0
+        rest = np.where(drawn & alike, 0, thin).astype(np.float32)
+        outside = traced * (solid == 0)
+        colour = np.where((rest < outside)[..., None], hair, colour)
+        thin = np.maximum(rest, outside)
+    if hairs is not None:
+        inner = haired & (depth > 2 * u)
+        if face is not None:  # not on the face: brows, wrinkles and spectacles are drawn otherwise
+            yy, xx = np.mgrid[0:h, 0:w]
+            inner &= ((xx - x - fw / 2) / (0.47 * fw)) ** 2 + ((yy - y - 0.52 * fh) / (0.50 * fh)) ** 2 > 1
+        code8 = lambda c: code(np.asarray(c)).clip(0, 1)
+        hairs.update(loose=[(p, code8(c), a, g and (g[0], code8(g[1]))) for p, c, a, g in loose], head=on_the_head(light, both, inner, u), rest=rest)
     mask = cv2.GaussianBlur(solid.astype(np.float32), (0, 0), 0.9 * u)
     return mask, thin, np.round(code(colour).clip(0, 1) * 255).astype(np.uint8)

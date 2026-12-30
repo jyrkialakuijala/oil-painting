@@ -32,8 +32,11 @@ a colour profile (Display P3 and others) are converted to sRGB.
   `tools/period_pigments.py` estimates them from the measured paints.
 - A pixel has a wet film (thickness of 15 pigments and of the oil), a dry relief, and the spectral reflectance of all that is dry.
   Films over films give glazes. Light spreads sideways in a film by its diffusion length when the film dries.
-- Brushes are rows of tufts with their own load and mixture: they deposit, pick up, press down, plough and run dry. The knife is
-  a blade that fills up to its edge and scrapes above it. Both conserve paint. Oil makes paint flow, level and shine.
+- A brush is a bundle of hairs in a ferrule. Each hair has its place, its own paint, the pressure at which it first touches, and a
+  tip that trails behind the hand. Flat and filbert are hog bristle, round and rigger sable, soft is badger, and the fan is a spread
+  row of separate tufts; `make build/swatches` and `build/swatches data/pigments.csv sheet.png` paint a sheet with all of them.
+  The knife is a blade that fills up to its edge and scrapes above it. All of them conserve paint. A clean soft brush smudges: it
+  carries wet paint along for a part of its width. Oil makes paint flow, level and shine.
 - A lean support (linen, cotton, board; primed or `--raw`) and a toned ground lie below.
 
 ## Palette
@@ -67,6 +70,23 @@ a colour profile (Display P3 and others) are converted to sRGB.
   `outline.py`: how far each point is from the background as it would be without the sitter. The background is painted without them, and
   they are set on top of it at the end, each along its own middle and with a lighter hand the less they cover. Wires, houses and
   horizons are left to the background: they run on into it, or differ in colour, or lie where it is restless.
+  `strands.py` traces the loose hairs one by one, joins the pieces of a hair across gaps, and leads each back to the hair on the
+  head. A hair is one stroke of a rigger, from the head to its tip; a second one, lighter, goes over a stretch that shines. Faint
+  hairs get a paler, oilier mixture. Where the background is full of fine sharp lines itself (a far shore), no hair is traced.
+- Long hairs on the head, and the eyes, are strokes thought out beforehand too (`drawn.txt`).
+- Eyes (`eyes.py`): the irises are found, their colour (blue, green or brown) is made somewhat stronger than in the photograph,
+  light goes through the iris opposite the lamp, and the catchlight comes last. This is an interpretation: in a dark photograph the
+  colour is a guess. Irises that are light in the photograph already, as after retouching, get little more. `--eyes` 0 (as they are) .. 1,
+  0.75 by default, `--eye-colour` sets the colour, `--irises x,y,x,y` their places.
+- Relief built on purpose (`relief.py`, `--relief` 0 .. 2, 1 by default): a bas-relief of what stands out, from the depth map (nose,
+  brows, cheeks, jaw, folds, up to about 0.0015 m), is built on the sitter in stiff, lean paste in the tones of the dead colour before
+  the body colour: knife, shaving, filling of the hollows. Rims of spectacles, lips, lids and creases of cloth are raised later, in
+  their own colour. The knife never shaves off what was built. `relief.png` is the wanted height (red the form, green the
+  details). The lamp of the still pictures and of the viewer is on the side from which the painted light comes.
+- In two of three paintings, by the seed, one corner is painted so thinly that the cloth shows: `--weave` auto, none or corner.
+- Eyes, nose and mouth weigh most in the plan of the brushes and get two passes of fine brushes of their own.
+- Noise and false bands of the camera (red against green in the dark, steps of 8 bits) are taken out before the painter looks
+  (`cleaning.py`; `--keep-noise` keeps them). Steps between wet strokes are smudged into gradients.
 - Each stroke is tried in up to five ways (smaller, thicker, with more oil, with a brush loaded with two tones), judged, and wiped off
   if none helps. `src/judge.h` is the eye: the layers of butteraugli, split into log-polar Gabor bands, with masking and a
   3-norm. Texture can count by its envelope only, so streaks may stand for hair.
