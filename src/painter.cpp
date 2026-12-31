@@ -235,7 +235,7 @@ std::vector<Pass> Painter::layers(const std::string& knife) const {
                 .layer = layer, .under = under, .share = share};
   };
   auto add = [&](Pass q) {
-    if (q.width < style_.finest && !q.over && !q.contour) return;
+    if (q.width < style_.finest && !q.over && !q.contour && !q.dabs) return;
     if (q.kind == Pass::glaze && !glazes) return;
     if (q.kind == Pass::value && !style_.deadColour) return;
     if (q.width < 0.03f && q.width > 0.0058f && !q.dabs) q.width *= style_.brush;
@@ -384,7 +384,7 @@ std::vector<Pass> Painter::layers(const std::string& knife) const {
        .finish = 0.45f, .rounds = 3, .background = 0, .share = 12});
   // Eyes, nose and mouth once more, with a fine pointed brush: there a likeness is lost or won.
   for (const auto& [name, width, share] : {std::tuple{"features", 0.0042f, 8.f}, std::tuple{"features, fine", 0.0028f, 10.f}})
-    add({.name = name, .tool = Tool::round, .width = std::max({width, style_.finest, 2.3f * canvas_.pixel / side}), .length = 9, .thickness = 3e-5f, .medium = 0.30f, .threshold = 0.012f, .least = 0.78f,
+    add({.name = name, .tool = Tool::round, .width = std::max({width, style_.dab > 0 ? std::min(style_.dab, style_.finest) : style_.finest, 2.3f * canvas_.pixel / side}), .length = 9, .thickness = 3e-5f, .medium = 0.30f, .threshold = 0.012f, .least = 0.78f,
          .rounds = 3, .background = 0, .share = share});
   // Glazes: transparent colour in much oil over the dry paint deepens shadows and warms the flesh.
   add({.name = "glazes", .tool = Tool::soft, .width = 0.030f, .length = 5, .thickness = 1.6e-5f, .medium = 0.72f, .threshold = 0.016f, .rounds = 2,
@@ -862,8 +862,8 @@ Painter::Plan Painter::plan(const Pass& pass, int passIndex, int cx, int cy, int
   std::vector<Point> control(path[1].rbegin(), path[1].rend());
   control.push_back({float(bx), float(by)});
   control.insert(control.end(), path[0].begin(), path[0].end());
-  if (control.size() < 3) {  // a dab
-    const float a = angle_.at(bx, by) + slant, l = 0.6f * width0;
+  if (control.size() < 3 || (pass.dabs && pass.length < 1)) {  // a dab
+    const float a = angle_.at(bx, by) + slant, l = (pass.dabs && pass.length < 1 ? 0.5f * pass.length : 0.6f) * width0;  // a dot is set down, not drawn
     control = {{bx - l * std::cos(a), by - l * std::sin(a)}, {float(bx), float(by)}, {bx + l * std::cos(a), by + l * std::sin(a)}};
   }
   if (rng.next() & 1) std::reverse(control.begin(), control.end());

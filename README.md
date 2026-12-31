@@ -119,7 +119,7 @@ a colour profile (Display P3 and others) are converted to sRGB.
 | realist | heavy earth colours over a dark ground, laid with the palette knife as much as with the brush, no flattery |
 | tonalist | one grey harmony, thin dry paint that lets the canvas breathe, soft edges, silence |
 | impressionist | white canvas, short wet commas of colour, violet shadows and no black, matte like a chalk drawing |
-| pointillist | round dots of few pure colours side by side, mixed by the eye; still contours, an even cool light |
+| pointillist | some 70000 round dots of few pure colours side by side, mixed by the eye; an even cool light |
 | constructive | form built of small slanted parallel patches, warm planes against cool ones, blue contours found again and again |
 | swirling | ropes of thick paint that follow the form and run in rings around the head, blue-green against orange |
 | cloisonnist | sackcloth with a thin white ground, flat fields of dull strong colour inside dark blue contours, no cast shadow |

@@ -4,6 +4,8 @@
 
 #include "rng.h"
 
+constexpr float kPi = 3.14159265f;
+
 std::vector<Point> smoothPath(const std::vector<Point>& c, float step) {
   std::vector<Point> out;
   if (c.empty()) return out;
@@ -136,6 +138,56 @@ inline void take(Hair& t, const Mixture& m, float amount) {
   const float total = t.volume + amount, keep = t.volume / total, k = 1 / total;
   for (int c = 0; c < kComponents; ++c) t.part[c] = t.part[c] * keep + m[c] * k;
   t.volume = total;
+}
+
+// A loaded brush that is set down and lifted again without being led: the paint is pressed out from under all the hairs and
+// runs together into one drop, a little uneven at the rim, fuller in the middle and in the hollows of the ground.
+double setDown(Canvas& canvas, const Stroke& s, Undo& undo) {
+  const Point a = s.path.front(), e = s.path.back(), mid = s.path[s.path.size() / 2];
+  const float way = std::hypot(e.x - a.x, e.y - a.y), half = std::max(0.7f, 0.5f * s.width), longer = half + 0.5f * way;
+  const float cx = way > 1e-4f ? (e.x - a.x) / way : 1.f, cy = way > 1e-4f ? (e.y - a.y) / way : 0.f;
+  Rng rng(s.seed);
+  const float two = 0.05f * rng.gaussian(), three = 0.04f * rng.gaussian(), turn2 = 2 * kPi * rng.unit(), turn3 = 2 * kPi * rng.unit();
+  const int r = int(1.3f * longer) + 2, x0 = std::max(0, int(mid.x) - r), x1 = std::min(canvas.w - 1, int(mid.x) + r);
+  const int y0 = std::max(0, int(mid.y) - r), y1 = std::min(canvas.h - 1, int(mid.y) + r);
+  // The share of a pixel under the drop, and the distance from the middle (1 at the rim).
+  const auto under = [&](int x, int y, float& far) {
+    const float dx = x - mid.x, dy = y - mid.y, u = (dx * cx + dy * cy) / longer, v = (dy * cx - dx * cy) / half;
+    const float angle = std::atan2(v, u), rim = std::clamp(1 + two * std::cos(2 * angle + turn2) + three * std::cos(3 * angle + turn3), 0.8f, 1.2f);
+    far = std::hypot(u, v) / rim;
+    return std::clamp(0.5f + (1 - far) * half, 0.f, 1.f);
+  };
+  double height = 0, area = 0;
+  float far = 0;
+  for (int y = y0; y <= y1; ++y)
+    for (int x = x0; x <= x1; ++x) {
+      const float part = under(x, y, far);
+      const size_t q = canvas.index(x, y);
+      height += part * (canvas.relief[q] + canvas.film[q]), area += part;
+    }
+  if (area <= 0) return 0;
+  const float mean = float(height / area);
+  double balance = 0;
+  for (int y = y0; y <= y1; ++y)
+    for (int x = x0; x <= x1; ++x) {
+      const float part = under(x, y, far);
+      if (part <= 0) continue;
+      const size_t q = canvas.index(x, y);
+      undo.touch(canvas, q);
+      Mixture own = s.recipe;
+      if (!s.load.empty()) {
+        const float at = std::clamp(0.5f + 0.5f * ((y - mid.y) * cx - (x - mid.x) * cy) / half, 0.f, 1.f) * (s.load.size() - 1);
+        const size_t l = std::min(size_t(at), s.load.size() - 1), n = std::min(l + 1, s.load.size() - 1);
+        for (int c = 0; c < kComponents; ++c) own[c] = s.load[l][c] + (at - l) * (s.load[n][c] - s.load[l][c]);
+      }
+      Mixture& wet = canvas.wet[q];
+      const float z = canvas.relief[q] + canvas.film[q], hollow = std::clamp(1 + 0.5f * (mean - z) / s.thickness, 0.4f, 1.6f);
+      const float dep = s.thickness * part * (1.25f - 0.4f * std::min(1.f, far * far)) * hollow, away = 0.15f * part;
+      const float taken = canvas.film[q] * away;
+      for (int c = 0; c < kComponents; ++c) wet[c] = wet[c] * (1 - away) + own[c] * dep;
+      canvas.film[q] = wet.total(), balance += dep - taken;
+    }
+  return balance;
 }
 
 // A loaded brush. The ferrule goes along the path; each hair has its place in it and is towed behind it as far as the
@@ -301,7 +353,7 @@ double apply(Canvas& canvas, const Stroke& s, Undo& undo) {
   const int stations = int(s.path.size());
   if (stations < 2) return 0;
   if (s.scrape) return scrape(canvas, s, undo);
-  if (!s.clean && s.tool != Tool::knife) return brushStroke(canvas, s, undo);
+  if (!s.clean && s.tool != Tool::knife) return 0.5f * (stations - 1) < 0.6f * s.width ? setDown(canvas, s, undo) : brushStroke(canvas, s, undo);
   const bool knife = s.tool == Tool::knife, soft = s.tool == Tool::soft, round = s.tool == Tool::round;
   const int n = std::max(2, int(s.width / 0.6f + 0.5f));
   Rng rng(s.seed);

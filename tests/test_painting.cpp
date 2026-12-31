@@ -345,6 +345,36 @@ static void supports(const PaintSet& paints) {
         "sackcloth is rougher than linen, linen than cotton, cotton than a panel, a panel than copper", of["jute"].first);
 }
 
+static void drops(const PaintSet& paints) {
+  // A brush set down without being led leaves one round spot, on a grid of any fineness.
+  double area[2] = {}, wide[2] = {}, bare = 0, volume = 0;
+  for (int k = 0; k < 2; ++k) {
+    const int n = 40 << k;
+    Canvas canvas(n, n, 4e-4f / (1 << k), paints);
+    canvas.prepareSupport("board", true, 1);
+    Undo undo;
+    undo.begin(canvas.film.size());
+    Stroke s;
+    s.tool = Tool::round, s.width = 0.25f * n, s.thickness = 8e-5f, s.recipe[0] = 1, s.seed = 5;
+    s.path = smoothPath({{0.46f * n, 0.5f * n}, {0.5f * n, 0.5f * n}, {0.54f * n, 0.5f * n}}, 0.5f);
+    s.reach = 2 * s.width;
+    const double left = apply(canvas, s, undo);
+    double x0 = n, x1 = 0, y0 = n, y1 = 0, sum = 0;
+    for (int y = 0; y < n; ++y)
+      for (int x = 0; x < n; ++x) {
+        const float f = canvas.film[canvas.index(x, y)];
+        sum += f;
+        if (f > 2e-5f) area[k] += 1.0 / (n * n), x0 = std::min<double>(x0, x), x1 = std::max<double>(x1, x), y0 = std::min<double>(y0, y), y1 = std::max<double>(y1, y);
+        if (std::hypot(x - 0.5f * n, y - 0.5f * n) < 0.09f * n) bare += f < 4e-5f;
+      }
+    wide[k] = (x1 - x0 + 1) / (y1 - y0 + 1), volume = std::max(volume, std::fabs(sum / left - 1));
+  }
+  check(bare == 0, "a dab of the round brush has no bare places inside, pixels", bare);
+  check(wide[1] > 0.8 && wide[1] < 1.8, "and is about as long as it is wide", wide[1]);
+  check(std::fabs(area[1] / area[0] - 1) < 0.15, "and as large on a grid twice as fine, ratio", area[1] / area[0]);
+  check(volume < 1e-3, "and all the paint that left the brush is in it", volume);
+}
+
 static void ways(const std::string& pigments) {
   // Contours and touches: a face before a ground, painted in a style made for this.
   const int w = 300, h = 360;
@@ -403,6 +433,7 @@ int main(int argc, char** argv) {
   const PaintSet paints = loadPaints(pigments, paletteByName("full"));
   noiseAndBlur(), judgeByScale(), filmsOnTheCanvas(paints), palette(paints);
   supports(paints), ways(pigments);
+  drops(paints), ways(pigments);
   wholePainting(pigments), otherGrid(pigments);
   std::printf(failed ? "%d FAILED\n" : "all passed\n", failed);
   return failed != 0;
