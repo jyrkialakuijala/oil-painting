@@ -1,5 +1,6 @@
 // Paints a recorded painting again, stroke by stroke, inside the viewer: the same canvas, tools and optics, compiled to
 // WebAssembly. Also builds natively (tests/replay_test.cpp). No exceptions: every function reports failure by its result.
+#include <iterator>
 #include <cmath>
 #include <cstring>
 #include <memory>
@@ -101,7 +102,7 @@ EXPORT int replayOpen(int shrink, const float* optics) {
   const int support = word(), primed = word();
   const uint64_t seed = seedOf();
   const int passes = word(), strokes = word();
-  if (!good || w < 8 * shrink || h < 8 * shrink || w > 32768 || h > 32768 || support < 0 || support > 2 || passes < 0 || passes > 1000 || strokes < 0 ||
+  if (!good || w < 8 * shrink || h < 8 * shrink || w > 32768 || h > 32768 || support < 0 || support >= int(std::size(kSupports)) || passes < 0 || passes > 1000 || strokes < 0 ||
       strokes > 10000000)
     return -1;
   take(r->paints.K, sizeof r->paints.K), take(r->paints.S, sizeof r->paints.S);

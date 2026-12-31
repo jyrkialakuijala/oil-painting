@@ -31,7 +31,77 @@ struct Style {
   // Ground: raw umber, burnt sienna, yellow ochre, white in the imprimatura, and its thickness in m.
   float ground[4] = {0.5f, 0.4f, 0.4f, 0};
   float groundThickness = 1.6e-5f;
+  float groundBlack = 0;    // with white: a grey ground
+
+  // Colour, Oklab. Added in the shadows and in the lights; a tint that everything is drawn towards; the key.
+  float shadowA = 0, shadowB = 0, lightA = 0, lightB = 0;
+  float tintA = 0, tintB = 0, tint = 0;
+  float key = 0;            // added to the lightness
+  // A background of its own instead of that of the photograph.
+  float backL = 0.3f, backA = 0, backB = 0, back = 0;  // colour, and how far it takes over (0..1)
+  float tiles = 0;          // 0..1: an ornament of tiles and rings on it
+  // The hand.
+  std::string tool;         // the brush that models: flat, filbert, round, soft or knife; empty: each where it is usual
+  float slope = -0.8f;      // rad, direction of the hand at rest
+  float parallel = 0;       // 0: strokes follow the form .. 1: all of them have the slope of the hand
+  float halo = 0;           // 0..1: the strokes of the background run in rings around the head
+  float oil = 0;            // more (or less) oil in the body colour, as a fraction
+  float glazing = 1;        // share of the glazes
+  float contour = 0;        // width of dark lines around the forms, in widths of the canvas; 0: none
+  float contourL = 0.25f, contourA = 0, contourB = -0.03f;
+  float dab = 0;            // width of touches that are set side by side over all, in widths of the canvas; 0: none
+  float dabLength = 1.5f;   // in widths of the touch
+  float touches = 1;        // share of the strokes that goes to them
+  float divided = 0;        // Oklab: how far the colours of neighbouring touches lie apart; the eye mixes them
+  float backBrush = 0;      // width of a last, smaller brush for the background, in widths of the canvas; 0: none
+  bool deadColour = true;
+
+  // Sets a value by its name; throws std::runtime_error for an unknown name or a bad value.
+  void set(const std::string& key, const std::string& value);
 };
+
+inline void Style::set(const std::string& name_, const std::string& value) {
+  if (name_ == "tool") {
+    if (value != "flat" && value != "filbert" && value != "round" && value != "soft" && value != "knife") throw std::runtime_error("style: no such tool: " + value);
+    tool = value;
+    return;
+  }
+  if (name_ == "palette") {
+    palette = value;
+    return;
+  }
+  struct Item {
+    const char* name;
+    float* at;
+    float least, most;
+  };
+  float dotted = dots, glazed = glaze, dead = deadColour, most = float(tubes);
+  const Item items[] = {
+      {"freedom", &freedom, 0, 1}, {"finest", &finest, 0, 0.05f}, {"brush", &brush, 0.2f, 4}, {"body", &body, 0.1f, 4}, {"length", &length, 0.1f, 4},
+      {"swirl", &swirl, 0, 1}, {"broken", &broken, 0, 0.2f}, {"chroma", &chroma, 0, 3}, {"contrast", &contrast, 0.2f, 2}, {"darkness", &darkness, 0, 1},
+      {"wild", &wild, 0, 1}, {"skin_smooth", &skinSmooth, 0, 1.7f}, {"relief_of_tone", &relief, 0, 1}, {"cool", &cool, -1, 3}, {"dots", &dotted, 0, 1}, {"glaze", &glazed, 0, 1},
+      {"abstraction", &abstraction, 0, 1}, {"modelling", &modelling, 0, 1.2f}, {"warmth", &warmth, -0.05f, 0.08f}, {"unity", &unity, 0, 1}, {"varnish", &varnish, 0, 1}, {"tubes", &most, 1, 6},
+      {"ground_umber", &ground[0], 0, 3}, {"ground_sienna", &ground[1], 0, 3}, {"ground_ochre", &ground[2], 0, 3}, {"ground_white", &ground[3], 0, 3}, {"ground_black", &groundBlack, 0, 3},
+      {"ground_thickness", &groundThickness, 1e-6f, 1e-4f}, {"shadow_a", &shadowA, -0.1f, 0.1f}, {"shadow_b", &shadowB, -0.1f, 0.1f}, {"light_a", &lightA, -0.1f, 0.1f}, {"light_b", &lightB, -0.1f, 0.1f},
+      {"tint_a", &tintA, -0.2f, 0.2f}, {"tint_b", &tintB, -0.2f, 0.2f}, {"tint", &tint, 0, 1}, {"key", &key, -0.4f, 0.4f}, {"back_l", &backL, 0, 1}, {"back_a", &backA, -0.2f, 0.2f}, {"back_b", &backB, -0.2f, 0.2f},
+      {"back", &back, 0, 1}, {"tiles", &tiles, 0, 1}, {"slope", &slope, -1.6f, 1.6f}, {"parallel", &parallel, 0, 1}, {"halo", &halo, 0, 1}, {"oil", &oil, -0.2f, 0.3f}, {"glazing", &glazing, 0, 5},
+      {"contour", &contour, 0, 0.03f}, {"contour_l", &contourL, 0, 1}, {"contour_a", &contourA, -0.2f, 0.2f}, {"contour_b", &contourB, -0.2f, 0.2f}, {"dab", &dab, 0, 0.1f}, {"dab_length", &dabLength, 0.3f, 12}, {"touches", &touches, 0, 4},
+      {"divided", &divided, 0, 0.15f}, {"back_brush", &backBrush, 0, 0.1f}, {"dead_colour", &dead, 0, 1}};
+  for (const Item& i : items) {
+    if (name_ != i.name) continue;
+    size_t used = 0;
+    float v = 0;
+    try {
+      v = std::stof(value, &used);
+    } catch (const std::exception&) {
+    }
+    if (used == 0 || used != value.size() || !(v >= i.least && v <= i.most)) throw std::runtime_error("style: bad value for " + name_ + ": " + value);
+    *i.at = v;
+    dots = dotted != 0, glaze = glazed != 0, deadColour = dead != 0, tubes = int(most);
+    return;
+  }
+  throw std::runtime_error("style: no such property: " + name_);
+}
 
 inline Style styleByName(const std::string& name) {
   Style s;

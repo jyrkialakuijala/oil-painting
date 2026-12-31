@@ -18,6 +18,15 @@ float PaintSet::opacity(int i) const {
 }
 
 std::vector<std::string> paletteByName(const std::string& palette) {
+  if (palette.find(',') != std::string::npos) {  // the tubes themselves
+    std::vector<std::string> names;
+    std::istringstream list(palette);
+    for (std::string n; std::getline(list, n, ',');) {
+      const size_t from = n.find_first_not_of(' ');
+      if (from != std::string::npos) names.push_back(n.substr(from, n.find_last_not_of(' ') + 1 - from));
+    }
+    return names;
+  }
   if (palette == "zorn") return {"Titanium White", "Yellow Ochre", "Pyrrole Red", "Carbon Black"};
   if (palette == "earth")
     return {"Titanium White", "Yellow Ochre", "Raw Sienna", "Burnt Sienna", "Red Oxide", "Raw Umber", "Burnt Umber",
@@ -34,7 +43,7 @@ std::vector<std::string> paletteByName(const std::string& palette) {
   if (palette == "vermeer")
     return {"Lead White", "Lead-Tin Yellow", "Yellow Ochre", "Raw Sienna", "Vermilion", "Red Oxide", "Burnt Sienna", "Red Lake",
             "Ultramarine Blue", "Raw Umber", "Burnt Umber", "Bone Black"};
-  throw std::runtime_error("unknown palette: " + palette + " (full, earth, zorn, rembrandt, vermeer)");
+  throw std::runtime_error("unknown palette: " + palette + " (full, earth, zorn, rembrandt, vermeer, or tubes with commas between them)");
 }
 
 PaintSet loadPaints(const std::string& csv, const std::vector<std::string>& names) {

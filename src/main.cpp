@@ -3,6 +3,7 @@
 #include <cstring>
 #include <fstream>
 #include <map>
+#include <sstream>
 #include <stdexcept>
 
 #include "painter.h"
@@ -15,7 +16,7 @@ struct Options {
   std::map<std::string, std::string> v = {
       {"photo", ""},      {"masks", ""}, {"light", ""}, {"over", ""}, {"cover", ""}, {"drawn", ""}, {"relief", ""}, {"rise", "0.002"}, {"side", "-1"},   {"out", "out"},     {"data", "data/pigments.csv"}, {"support", "linen"},
       {"primed", "1"},    {"palette", "auto"}, {"knife", "background"}, {"height", "0.4"},    {"strokes", "10000"},
-      {"depth", "0.6"},   {"seed", "1"},   {"varnish", "-1"}, {"stages", "0"},              {"frames", "0"}, {"reduce", "1"}, {"eye", "0.1"}, {"patience", "0.05"}, {"lamp", "0.5"}, {"goal", "0"}, {"scales", "1"}, {"style", "classical"}, {"freedom", "-1"}, {"abstraction", "-1"}};
+      {"depth", "0.6"},   {"seed", "1"},   {"varnish", "-1"}, {"stages", "0"},              {"frames", "0"}, {"reduce", "1"}, {"eye", "0.1"}, {"patience", "0.05"}, {"lamp", "0.5"}, {"goal", "0"}, {"scales", "1"}, {"style", "classical"}, {"look", ""}, {"freedom", "-1"}, {"abstraction", "-1"}};
   const std::string& operator[](const std::string& k) const { return v.at(k); }
   float number(const std::string& k) const { return std::stof(v.at(k)); }
 };
@@ -63,6 +64,14 @@ int main(int argc, char** argv) try {
   if (std::max(photo.w, photo.h) > 32767 / int(kPointScale)) throw std::runtime_error("the recording of the strokes holds at most 4095 points along a side");
   const uint64_t seed = std::stoull(o["seed"]);
   Style style = styleByName(o["style"]);
+  {  // name=value;name=value: what differs from that style (data/styles.ini, by styles.py)
+    std::istringstream look(o["look"]);
+    for (std::string item; std::getline(look, item, ';');) {
+      const size_t at = item.find('=');
+      if (at == std::string::npos) throw std::runtime_error("--look: no value in " + item);
+      style.set(item.substr(0, at), item.substr(at + 1));
+    }
+  }
   if (o.number("freedom") >= 0) style.freedom = std::min(1.f, o.number("freedom"));
   if (o.number("abstraction") >= 0) style.abstraction = std::min(1.f, o.number("abstraction"));
   const std::string palette = o["palette"] == "auto" ? style.palette : o["palette"];
@@ -159,7 +168,7 @@ int main(int argc, char** argv) try {
     {
     // Without umber or sienna on the palette the ground is mixed from black, red and ochre.
     const float u = paints.find("Raw Umber") < 0 ? g[0] : 0.f, s = paints.find("Burnt Sienna") < 0 ? g[1] : 0.f;
-    painter.tone({{"Carbon Black", 0.25f * u}, {"Yellow Ochre", 0.75f * u + 0.7f * s}, {"Pyrrole Red", 0.3f * s}, {"Raw Umber", g[0]}, {"Burnt Sienna", g[1]}, {"Yellow Ochre", g[2]}, {"Titanium White", g[3]}, {"Lead White", g[3]}}, style.groundThickness, 0.6f);
+    painter.tone({{"Carbon Black", 0.25f * u + style.groundBlack}, {"Bone Black", style.groundBlack}, {"Yellow Ochre", 0.75f * u + 0.7f * s}, {"Pyrrole Red", 0.3f * s}, {"Raw Umber", g[0]}, {"Burnt Sienna", g[1]}, {"Yellow Ochre", g[2]}, {"Titanium White", g[3]}, {"Lead White", g[3]}}, style.groundThickness, 0.6f);
   }
   saveStage("toned ground");
   // Payment is by the stroke. What a layer does not need goes on to the later ones.

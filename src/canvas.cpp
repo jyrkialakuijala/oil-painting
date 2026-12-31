@@ -11,17 +11,32 @@ Canvas::Canvas(int w_, int h_, float pixel_, const PaintSet& p)
 }
 
 void Canvas::prepareSupport(const std::string& kind, bool primed, uint64_t seed) {
-  const bool cloth = kind == "linen" || kind == "cotton";
-  if (!cloth && kind != "board") throw std::runtime_error("unknown support: " + kind + " (linen, cotton, board)");
+  // Raw reflectance at 400 and 700 nm; of cloth the pitch of the threads (m), their slubs and the depth of the weave (m);
+  // of the others the waves of the grain and the fine roughness (m); and how much oil it drinks when it is raw. Estimates.
+  struct Make {
+    const char* name;
+    float low, high, pitch, irregular, depth, grain, rough, thirst;
+  };
+  static const Make makes[] = {{"linen", 0.22f, 0.48f, 7.0e-4f, 0.35f, 1.6e-4f, 0, 0, 1},       // grey-brown flax
+                               {"cotton", 0.60f, 0.82f, 5.0e-4f, 0.12f, 1.1e-4f, 0, 0, 1},      // cream, even
+                               {"board", 0.30f, 0.62f, 0, 0, 0, 2e-5f, 5e-6f, 1},               // a pale hardwood
+                               {"jute", 0.16f, 0.42f, 1.7e-3f, 0.55f, 3.4e-4f, 0, 0, 1.3f},     // sackcloth: thick uneven threads
+                               {"panel", 0.20f, 0.46f, 0, 0, 0, 4e-6f, 1.5e-6f, 0.7f},          // oak, with a scraped chalk ground when primed
+                               {"copper", 0.30f, 0.86f, 0, 0, 0, 0, 7e-7f, 0},                  // a smooth plate, which takes no oil
+                               {"cardboard", 0.24f, 0.47f, 0, 0, 0, 0, 1.1e-5f, 2}};            // grey-brown and thirsty
+  const Make* found = nullptr;
+  for (const Make& m : makes)
+    if (kind == m.name) found = &m;
+  if (!found) throw std::runtime_error("unknown support: " + kind + " (linen, cotton, board, jute, panel, copper, cardboard)");
+  const Make& make = *found;
+  const bool cloth = make.pitch > 0;
   const Plane noise = pinkNoise(w, h, 0.08f / pixel, seed);
   const Plane fine = pinkNoise(w, h, 0.002f / pixel + 2, seed + 1);
-  // Raw reflectance: flax is grey-brown, cotton is cream, the board (a pale hardwood) is warm.
-  const float low = kind == "linen" ? 0.22f : kind == "cotton" ? 0.60f : 0.30f;
-  const float high = kind == "linen" ? 0.48f : kind == "cotton" ? 0.82f : 0.62f;
+  const float low = make.low, high = make.high;
   if (cloth) {
-    const float pitch = (kind == "linen" ? 7.0e-4f : 5.0e-4f) / pixel;      // thread pitch, pixels
-    const float irregular = kind == "linen" ? 0.35f : 0.12f;                // slubs of flax
-    const float depth = (kind == "linen" ? 1.6e-4f : 1.1e-4f) * (primed ? 0.45f : 1.f);
+    const float pitch = make.pitch / pixel;      // thread pitch, pixels
+    const float irregular = make.irregular;
+    const float depth = make.depth * (primed ? 0.45f : 1.f);
     const int nx = int(w / pitch) + 3, ny = int(h / pitch) + 3;
     const auto warpShift = pinkNoise(nx, 64, seed + 2), weftShift = pinkNoise(ny, 64, seed + 3);
     const auto warpThick = pinkNoise(nx, 16, seed + 4), weftThick = pinkNoise(ny, 16, seed + 5);
@@ -44,8 +59,8 @@ void Canvas::prepareSupport(const std::string& kind, bool primed, uint64_t seed)
     for (int y = 0; y < h; ++y)
       for (int x = 0; x < w; ++x) {  // grain along y, kept low by sanding
         const float t = x * pixel / 0.004f + 1.5f * noise.at(x, y / 12);
-        relief[index(x, y)] = (primed ? 6e-6f : 2e-5f) * std::sin(6.2832f * t) + 5e-6f * fine.at(x, y / 6) +
-                              (primed ? 6e-6f * fine.at(x / 8, y) : 0);
+        relief[index(x, y)] = (primed ? 0.3f : 1.f) * make.grain * std::sin(6.2832f * t) + make.rough * fine.at(x, make.grain > 0 ? y / 6 : y) +
+                              (primed ? 1.2f * make.rough * fine.at(x / 8, y) : 0);
       }
   }
   for (int y = 0; y < h; ++y)
@@ -59,7 +74,7 @@ void Canvas::prepareSupport(const std::string& kind, bool primed, uint64_t seed)
     }
   support = relief;
   thirst.clear();
-  if (!primed) thirst.assign(relief.size(), kThirst);
+  if (!primed && make.thirst > 0) thirst.assign(relief.size(), kThirst * make.thirst);
 }
 
 void Canvas::settle(int steps) {

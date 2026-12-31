@@ -13,4 +13,4 @@
 constexpr uint32_t kRecordingMagic = 0x344c494f;  // "OIL4"; to be changed with the format or with what a stroke does (tools/make_viewer.py reads it here)
 constexpr int kPointStep = 6;
 constexpr float kPointScale = 8;
-inline const char* const kSupports[] = {"linen", "cotton", "board"};
+inline const char* const kSupports[] = {"linen", "cotton", "board", "jute", "panel", "copper", "cardboard"};  // new ones at the end

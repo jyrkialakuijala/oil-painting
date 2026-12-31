@@ -8,9 +8,11 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
 
 #include "judge.h"
 #include "painter.h"
+#include "recording.h"
 #include "rng.h"
 #include "saving.h"
 
@@ -328,10 +330,79 @@ static void otherGrid(const std::string& pigments) {
   check(std::cbrt(off) < 0.06, "and the colours of places of 0.014 m, 3-norm in Oklab", std::cbrt(off));
 }
 
+static void supports(const PaintSet& paints) {
+  // Each support has its own surface and colour. Rms of the height, and the reflectance at 550 nm, raw.
+  std::map<std::string, std::pair<double, double>> of;
+  for (const char* name : kSupports) {
+    Canvas c(200, 160, 2e-4f, paints);
+    c.prepareSupport(name, false, 5);
+    double mean = 0, square = 0, colour = 0;
+    for (size_t q = 0; q < c.relief.size(); ++q) mean += c.relief[q] / c.relief.size(), square += double(c.relief[q]) * c.relief[q] / c.relief.size(), colour += c.base[q][8] / c.relief.size();
+    of[name] = {std::sqrt(square - mean * mean), colour};
+    check(c.thirst.empty() == (std::string(name) == "copper"), name, of[name].first);
+  }
+  check(of["jute"].first > 1.4 * of["linen"].first && of["linen"].first > of["cotton"].first && of["cotton"].first > 2 * of["panel"].first && of["panel"].first > of["copper"].first,
+        "sackcloth is rougher than linen, linen than cotton, cotton than a panel, a panel than copper", of["jute"].first);
+}
+
+static void ways(const std::string& pigments) {
+  // Contours and touches: a face before a ground, painted in a style made for this.
+  const int w = 300, h = 360;
+  const Sitter it = sitter(w, h);
+  size_t lines = 0, sound = 0, dots = 0, blades = 0;
+  float dark[2] = {}, scatter[2] = {};
+  for (const bool with : {false, true}) {
+    Style style = styleByName("fauve");
+    style.set("wild", "0"), style.set("finest", "0.009"), style.set("broken", "0");
+    if (with) style.set("contour", "0.012"), style.set("contour_l", "0.2"), style.set("dab", "0.022"), style.set("divided", "0.07"), style.set("tool", "knife");
+    const PaintSet paints = loadPaints(pigments, paletteByName(style.palette));
+    const Mixer mixer(paints, style.tubes);
+    Canvas canvas(w, h, 0.4f / h, paints);
+    canvas.prepareSupport("cotton", true, 1);
+    const Scene scene = lookAt(it.photo, it.masks, paints, 0, style);
+    Painter painter(canvas, scene, mixer, style, 3);
+    for (const Pass& p : painter.layers("none")) {
+      const size_t from = painter.records.size();
+      painter.run(p, p.dabs ? 1500 : 150);  // touches have to cover the place that is measured
+      const bool body = p.kind == Pass::opaque && !p.coat && !p.dabs && p.least <= 0 && p.width > 5e-3f && p.tool != Tool::soft && p.tool != Tool::round;
+      if (with && body && p.tool == Tool::knife) blades += painter.records.size() - from;
+      if (p.dabs) dots += painter.records.size() - from;
+      if (p.contour)
+        for (size_t i = from; i < painter.records.size(); ++i) {
+          const Stroke& s = painter.records[i].stroke;
+          const Point m = s.path[s.path.size() / 2];
+          const float edge = std::fabs(std::hypot((m.x / w - 0.5f) / 0.30f, (m.y / h - 0.5f) / 0.33f) - 1);
+          ++lines, sound += edge < 0.12f || it.eye(m.x / w, m.y / h) || std::fabs(m.y / h - 0.42f) < 0.05f;
+        }
+    }
+    canvas.dry();
+    // Just inside the outline, and the scatter of hue on the cheeks.
+    double n = 0, a = 0, aa = 0;
+    for (int i = 0; i < 360; ++i) {
+      float least = 1;
+      for (float r = 0.90f; r < 1; r += 0.01f)
+        least = std::min(least, canvas.colorAt(canvas.index(int(w * (0.5f + 0.30f * r * std::cos(i * 0.01745f))), int(h * (0.5f + 0.33f * r * std::sin(i * 0.01745f))))).x);
+      dark[with] += least / 360;
+    }
+    for (int y = int(0.55f * h); y < int(0.7f * h); ++y)
+      for (int x = int(0.35f * w); x < int(0.65f * w); ++x) {
+        const Color c = canvas.colorAt(canvas.index(x, y));
+        const double b = std::atan2(c.z, c.y);
+        ++n, a += b, aa += b * b;
+      }
+    scatter[with] = float(std::sqrt(std::max(0., aa / n - a * a / n / n)));
+  }
+  check(lines >= 5 && sound >= 0.7 * lines, "contours lie on the edges, share", double(sound) / std::max<size_t>(1, lines));
+  check(dark[1] < dark[0] - 0.08f, "and the outline is darker by them, lightness", dark[0] - dark[1]);
+  check(dots > 100 && scatter[1] > 1.5f * scatter[0], "touches side by side differ in hue, rad", scatter[1]);
+  check(blades > 0, "the knife takes the place of the brushes that model", double(blades));
+}
+
 int main(int argc, char** argv) {
   const std::string pigments = argc > 1 ? argv[1] : "data/pigments.csv";
   const PaintSet paints = loadPaints(pigments, paletteByName("full"));
   noiseAndBlur(), judgeByScale(), filmsOnTheCanvas(paints), palette(paints);
+  supports(paints), ways(pigments);
   wholePainting(pigments), otherGrid(pigments);
   std::printf(failed ? "%d FAILED\n" : "all passed\n", failed);
   return failed != 0;

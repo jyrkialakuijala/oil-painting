@@ -39,7 +39,7 @@ a colour profile (Display P3 and others) are converted to sRGB.
   row of separate tufts; `make build/swatches` and `build/swatches data/pigments.csv sheet.png` paint a sheet with all of them.
   The knife is a blade that fills up to its edge and scrapes above it. All of them conserve paint. A clean soft brush smudges: it
   carries wet paint along for a part of its width. Oil makes paint flow, level and shine.
-- A lean support (linen, cotton, board; primed or `--raw`) and a toned ground lie below. Raw cloth and wood soak up oil: the first
+- A lean support (linen, cotton, jute, board, panel, copper, cardboard; primed or `--raw`) and a toned ground lie below. Raw cloth and wood soak up oil: the first
   paint sinks in and goes matte. Paint in oil keeps its volume when it dries; only the toned ground is a wash and loses solvent.
 
 ## Palette
@@ -96,8 +96,52 @@ a colour profile (Display P3 and others) are converted to sRGB.
 - `--strokes` is the budget (10000). It goes where it promises most.
 - One lamp from the side models the form (`light.png`): normals come from the depth map. It is strong in the style rembrandt,
   where the ground behind the shaded side of the head is lighter and the contour on that side sinks into it.
-- `--style` classical, loose, expressive, fauve, rembrandt, vermeer; `--freedom` 0 (the photograph rules) .. 1 (a guideline);
+- `--style` (see Styles); `--freedom` 0 (the photograph rules) .. 1 (a guideline);
   `--abstraction` of the background.
+
+## Styles
+
+`./paint.py --styles` lists 30. Six are in `src/style.h`: classical, loose, expressive, fauve, rembrandt, vermeer. The other 24 are in
+`data/styles.ini`, each a list of what differs from one of the six, so a new style needs no new code:
+
+| style | |
+|---|---|
+| flemish | oak panel with a white chalk ground, thin glazes, no mark of a brush, clear deep colours before a dark plain ground |
+| sfumato | soft smoke-like passages without lines on a poplar panel, brown-green shadows, veils of glaze |
+| venetian | coarse linen, red-brown ground, colour in many glazes, broken touches laid with a loose wrist |
+| mannerist | figures stretched like flames, acid colours and cold white lights over a dark ground |
+| tenebrist | one hard lamp in a black room, few earths, opaque and smooth, hardly any drawing before |
+| baroque | oak panel with a streaky grey-brown ground, rosy flesh with blue-grey halftones, long curved juicy strokes |
+| spanish | silver-grey air, long thin fluid strokes that fall together at a distance, a few thick touches at the end |
+| rococo | pearl and rose on a light ground, feathery small strokes, powder in the shadows, nothing dark |
+| neoclassical | drawing first: a clean contour, skin like enamel, cool even light, a slightly longer neck, no visible stroke |
+| romantic | storm light: hot against cold, sweeping strokes, bitumen brown depths and glowing glazes |
+| realist | heavy earth colours over a dark ground, laid with the palette knife as much as with the brush, no flattery |
+| tonalist | one grey harmony, thin dry paint that lets the canvas breathe, soft edges, silence |
+| impressionist | white canvas, short wet commas of colour, violet shadows and no black, matte like a chalk drawing |
+| pointillist | round dots of few pure colours side by side, mixed by the eye; still contours, an even cool light |
+| constructive | form built of small slanted parallel patches, warm planes against cool ones, blue contours found again and again |
+| swirling | ropes of thick paint that follow the form and run in rings around the head, blue-green against orange |
+| cloisonnist | sackcloth with a thin white ground, flat fields of dull strong colour inside dark blue contours, no cast shadow |
+| nabi | bare brown cardboard between dry matte touches, the sitter half lost in a patterned room |
+| bravura | few tubes and few strokes: broad flat brushes, wet and sure, sharp accents, no second thought |
+| secession | pale flesh in a flat field of golden tiles and rings, thin outlines, a precious square surface |
+| elongated | a long neck, a tilted oval head, simple warm planes with one soft contour, chalky paint before a plain wall |
+| cubist | the head taken apart into leaning planes, each with its own light, in browns and greys with straight dark edges |
+| convulsive | the sitter writhes: twisted drawing, fat red and green paint dragged through itself over a dark ground |
+| knife | no brush but for the eyes: slabs of stiff paint laid and scraped with the palette knife on a hard board |
+
+A style is what belongs together, and what is given on the command line goes before it:
+
+- *Drawing* (`distortion.py`): a longer neck or figure, a narrow or leaning head, larger eyes, wavering outlines, facets, flat areas. One map
+  from the painting to the photograph, so the depth map and the places of the eyes go along. `--distort` 0 .. 1 turns it down.
+- *Support and ground*: linen, cotton, jute (sackcloth), panel (oak, chalk ground), board, copper, cardboard; primed or raw; the colour of the ground.
+- *Tubes*: up to 15 names of `data/pigments.csv`; the impressionist has no black and no earths, bravura has four tubes.
+- *Hand*: the brush that models, or the knife; its size, length, oil and body; strokes along the form, all in one slope, in eddies, or in rings around
+  the head; touches side by side, off in hue to both sides, which the eye mixes; contours.
+- *Finish*: glazes, smoothing, varnish, thick paint built on purpose, how much of the cloth stays in view.
+
+They are interpretations of a manner, set by eye from what is generally known, and not measured (only rembrandt was, see below).
 
 ## Old masters
 

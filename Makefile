@@ -27,7 +27,7 @@ tools/replay.wasm: $(ENGINE)
 	sha256sum $(ENGINE) > tools/replay.sources
 build:
 	mkdir -p build
-test: test-engine test-painting test-outline test-photo test-driver test-wasm  # make -j test runs them side by side
+test: test-engine test-painting test-outline test-photo test-driver test-styles test-wasm  # make -j test runs them side by side
 test-engine: build/test
 	build/test data/pigments.csv
 test-painting: build/test_painting
@@ -38,6 +38,8 @@ test-photo:
 	python3 tests/test_photo.py
 test-driver:
 	python3 tests/test_driver.py
+test-styles: build/oilpaint
+	python3 tests/test_styles.py
 # The compiled engine in tools/ must come from the sources that are here, or the timeline paints with old physics.
 test-wasm:
 	@sha256sum -c --quiet tools/replay.sources && echo "ok    tools/replay.wasm was made from these sources" || { echo "FAIL  tools/replay.wasm is out of date: make replay"; exit 1; }
@@ -52,5 +54,5 @@ models/depth_anything_v2_small.onnx:
 	$(call fetch,$(DEPTH),afb6a5c28f3b6bf1618c6e43f02073ef9dfdc70e937502d51603e57b0a1df10c)
 clean:
 	rm -rf build
-.PHONY: test test-engine test-painting test-outline test-photo test-driver test-wasm clean models replay
+.PHONY: test test-styles test-engine test-painting test-outline test-photo test-driver test-wasm clean models replay
 -include $(wildcard build/*.d)

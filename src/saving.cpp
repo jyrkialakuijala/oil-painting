@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdio>
 #include <fstream>
+#include <iterator>
 #include <stdexcept>
 
 #include "recording.h"
@@ -26,7 +27,7 @@ void saveRecording(const std::string& path, const Painter& painter, const Canvas
   std::ofstream f(path, std::ios::binary);
   auto word = [&](int32_t v) { write(f, &v, 1); };
   int kind = 0;
-  while (kind < 2 && support != kSupports[kind]) ++kind;
+  while (kind + 1 < int(std::size(kSupports)) && support != kSupports[kind]) ++kind;
   word(int32_t(kRecordingMagic)), word(kBands), word(kComponents), word(kLoadSamples), word(canvas.w), word(canvas.h), write(f, &canvas.pixel, 1), word(kind), word(primed), write(f, &seed, 1);
   word(int32_t(layers.size() + 1)), word(int32_t(painter.records.size()));
   write(f, canvas.paints.K, kComponents), write(f, canvas.paints.S, kComponents);

@@ -11,6 +11,8 @@ from cleaning import quiet, to_bytes
 from eyes import KINDS, paint_eyes
 from relief import bare_corner, heights
 from outline import outline
+from distortion import distort
+import styles
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -288,14 +290,14 @@ def write_drawn(path, hairs, eye_strokes, u):
 
 def main():
     a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    a.add_argument("photo")
+    a.add_argument("photo", nargs="?")
     a.add_argument("--out", help="output directory (default out/NAME)")
     a.add_argument("--crop", choices=["none", "bust", "head"], default="bust")
     a.add_argument("--rows", type=int, default=2000, help="grid points along the height of the canvas")
     a.add_argument("--height", type=float, default=0.40, help="height of the canvas, m")
-    a.add_argument("--support", choices=["linen", "cotton", "board"], default="linen")
+    a.add_argument("--support", choices=styles.SUPPORTS, default="linen")
     a.add_argument("--raw", action="store_true", help="no priming: the cloth or the wood shows")
-    a.add_argument("--palette", choices=["auto", "full", "earth", "zorn", "rembrandt", "vermeer"], default="auto", help="auto: by style")
+    a.add_argument("--palette", default="auto", help="full, earth, zorn, rembrandt, vermeer, or the names of tubes in data/pigments.csv with commas between them (auto: by style)")
     a.add_argument("--knife", choices=["none", "background", "all"], default="background")
     a.add_argument("--strokes", type=int, default=10000, help="how many brush strokes are paid for")
     a.add_argument("--depth", type=float, default=0.6, help="0..1: aerial perspective: quiet cool blurred background, warm lights, darker corners (0 also turns off the blur of --abstraction)")
@@ -303,7 +305,9 @@ def main():
     a.add_argument("--seed", type=int, default=1)
     a.add_argument("--stages", action="store_true", help="save a picture after each pass")
     a.add_argument("--film", type=int, default=0, metavar="N", help="a film of the work, a frame for each N small strokes or 1 %% of painted area")
-    a.add_argument("--style", choices=["classical", "loose", "expressive", "fauve", "rembrandt", "vermeer"], default="classical")
+    a.add_argument("--style", choices=styles.names(), default="classical", metavar="STYLE", help="--styles lists them. A style also chooses support, height, relief and so on; what is given here goes before it")
+    a.add_argument("--styles", action="store_true", help="list the styles and stop")
+    a.add_argument("--distort", type=float, default=1, help="0..1: how much of the distortions of the style")
     a.add_argument("--freedom", type=float, default=-1, help="0..1: the photograph rules .. it is only a guideline (default: by style)")
     a.add_argument("--abstraction", type=float, default=-1, help="0..1: how freely the background is painted (default: by style)")
     a.add_argument("--eye", type=float, default=0.1, help="weight of the layered (butteraugli-like) judge of each stroke; 0: colour only")
@@ -311,11 +315,22 @@ def main():
     a.add_argument("--eye-colour", choices=["auto", *KINDS], default="auto")
     a.add_argument("--irises", help="x,y,x,y: the middles of the irises in points of the photograph, the left one in the picture first, if they are not found")
     a.add_argument("--relief", type=float, default=1, help="0..2: how high the paint is built up on purpose: nose, jaw, folds, spectacles (0: only as the strokes leave it)")
-    a.add_argument("--weave", choices=["auto", "none", "corner"], default="auto", help="a corner painted so thinly that the cloth shows: in two of three paintings, by the seed (auto), never, or always")
+    a.add_argument("--hairs", type=float, default=1, help="0..1: how many of the hairs that are found are painted one by one")
+    a.add_argument("--weave", choices=["auto", "none", "corner", "ground"], default="auto", help="a corner painted so thinly that the cloth shows: in two of three paintings, by the seed (auto), never, or always; ground: the whole background")
     a.add_argument("--keep-noise", action="store_true", help="paint the noise and the colour bands of the camera too")
     a.add_argument("--goal", action="store_true", help="only make the goal, target.png, and stop")
     a.add_argument("--no-viewer", action="store_true", help="do not make viewer.html")
+    first = a.parse_args()
+    if first.styles:
+        return print("\n".join(f"{s:15s} {styles.about(s)}" for s in styles.names()))
+    if not first.photo:
+        a.error("which photograph?")
+    base, work, drawing, look = styles.load(first.style)
+    a.set_defaults(**work)  # what the style is painted on and with; the command line goes before it
     o = a.parse_args()
+    drawing = {k: v if k == "facets" and o.distort > 0 else v * min(1.0, max(0.0, o.distort)) for k, v in drawing.items()}
+    if o.style not in styles.KNOWN:
+        print(f"style {o.style}: {styles.about(o.style)}")
     if o.film and not shutil.which("ffmpeg"):
         sys.exit("paint.py: --film needs ffmpeg")
     if not 0 <= o.depth <= 1:
@@ -346,6 +361,10 @@ def main():
         print(f"noise and bands of the camera taken out: {np.abs(clean - bgr).mean():.2f} levels of 255 in the mean")
         bgr = to_bytes(clean, o.seed)
     near = nearness(bgr)
+    carried = lambda p: np.asarray(p, float)
+    if any(drawing.values()):  # the drawing of the style; from here on this is the photograph
+        plain = lambda shape, f: importance_map(shape, f, np.ones(shape, np.float32))
+        bgr, near, face, carried = distort(bgr, near, face, drawing, plain, o.seed)
     if near is None:
         subject = sitter_mask(bgr, face)
     elif face is None:
@@ -374,18 +393,23 @@ def main():
             v = np.array([float(t) for t in o.irises.split(",")])
             if len(v) != 4:
                 a.error("--irises needs four numbers")
-            at = (v.reshape(2, 2) - [dx, dy]) * s
+            at = carried((v.reshape(2, 2) - [dx, dy]) * s)
         eyes_done, eye_strokes, word = paint_eyes(bgr, face[1], lamp_side(face, bgr), o.eyes, None if o.eye_colour == "auto" else o.eye_colour, at)
         print(word)
         bgr = to_bytes(eyes_done, o.seed + 1) if eye_strokes else bgr
     form, detail = heights(bgr, near, subject, face, min(2.0, max(0.0, o.relief)))
     weave, corner = np.zeros_like(form), ""
-    if o.weave != "none" and o.support != "board":
+    if o.weave == "ground":  # thin and dry, so that the support takes part
+        weave, corner = 0.62 * np.clip(1 - 1.2 * cv2.GaussianBlur(subject, (0, 0), 0.006 * o.rows), 0, 1), "whole background"
+    elif o.weave != "none" and o.support in ("linen", "cotton", "jute"):
         weave, corner = bare_corner(masks[..., 2], subject, o.seed, o.weave == "corner")
     rise = max(1e-4, float(form.max()), float(detail.max()))
     cv2.imwrite(os.path.join(out, "relief.png"), np.round(np.stack([weave, detail / rise, form / rise], -1) * 255).astype(np.uint8))
     print(f"relief: the form up to {form.max():.1e} m, details up to {detail.max():.1e} m; " + (f"the cloth stays in view at the {corner}" if corner else "no bare corner"))
     side = lamp_side(face, bgr) if face is not None else -1
+    few = np.random.Generator(np.random.PCG64([o.seed, 0x4a13]))
+    for kind in ("head", "loose"):
+        hairs[kind] = [v for v in hairs.get(kind, []) if few.random() < o.hairs]
     count = write_drawn(os.path.join(out, "drawn.txt"), hairs, eye_strokes, 0.001 * o.rows)
     print(f"drawn beforehand: {len(hairs.get('head', []))} hairs on the head, {len(hairs.get('loose', []))} loose ones from the head to the tip, {len(eye_strokes)} touches in the eyes, {count} strokes")
     cv2.imwrite(os.path.join(out, "photo.png"), bgr)
@@ -396,7 +420,7 @@ def main():
                     "--data", os.path.join(HERE, "data", "pigments.csv"), "--support", o.support, "--primed", "0" if o.raw else "1",
                     "--palette", o.palette, "--knife", o.knife, "--height", str(o.height), "--strokes", str(o.strokes),
                     "--depth", str(o.depth), "--varnish", str(o.varnish), "--seed", str(o.seed),
-                    "--eye", str(o.eye), "--style", o.style, "--freedom", str(o.freedom), "--abstraction", str(o.abstraction), "--stages", str(int(o.stages)), "--frames", str(o.film), "--goal", str(int(o.goal))], check=True)
+                    "--eye", str(o.eye), "--style", base, "--look", look, "--freedom", str(o.freedom), "--abstraction", str(o.abstraction), "--stages", str(int(o.stages)), "--frames", str(o.film), "--goal", str(int(o.goal))], check=True)
     if o.goal:
         return print(f"goal: {out}/target.png")
     if o.film:

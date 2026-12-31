@@ -72,6 +72,8 @@ struct Pass {
   bool across = false;         // smudging: over the bands of a gradient, not along them
   bool detail = false;         // build: the details, in the colours of the picture; else the form, in the colours of the dead colour
   bool fill = false;           // build: a knife with little paint fills the hollows up to the form
+  bool dabs = false;           // touches side by side over all, off in hue by the style; not only where something is wrong
+  bool contour = false;        // draw: lines of one colour along the edges, on top
   int drawn = 0;               // the strokes of this DrawnGroup, as they are
   float share = 1;             // of the strokes that are paid for
   int scale = -1;              // number of its brush in the plan of scales; -1: it goes everywhere
