@@ -48,6 +48,7 @@ struct Style {
   float oil = 0;            // more (or less) oil in the body colour, as a fraction
   float glazing = 1;        // share of the glazes
   float contour = 0;        // width of dark lines around the forms, in widths of the canvas; 0: none
+  float contourFace = 1;    // how much finer they are in the face: 1 in a large face, less in a small one
   float contourL = 0.25f, contourA = 0, contourB = -0.03f;
   float dab = 0;            // width of touches that are set side by side over all, in widths of the canvas; 0: none
   float dabLength = 1.5f;   // in widths of the touch
@@ -85,7 +86,7 @@ inline void Style::set(const std::string& name_, const std::string& value) {
       {"ground_thickness", &groundThickness, 1e-6f, 1e-4f}, {"shadow_a", &shadowA, -0.1f, 0.1f}, {"shadow_b", &shadowB, -0.1f, 0.1f}, {"light_a", &lightA, -0.1f, 0.1f}, {"light_b", &lightB, -0.1f, 0.1f},
       {"tint_a", &tintA, -0.2f, 0.2f}, {"tint_b", &tintB, -0.2f, 0.2f}, {"tint", &tint, 0, 1}, {"key", &key, -0.4f, 0.4f}, {"back_l", &backL, 0, 1}, {"back_a", &backA, -0.2f, 0.2f}, {"back_b", &backB, -0.2f, 0.2f},
       {"back", &back, 0, 1}, {"tiles", &tiles, 0, 1}, {"slope", &slope, -1.6f, 1.6f}, {"parallel", &parallel, 0, 1}, {"halo", &halo, 0, 1}, {"oil", &oil, -0.2f, 0.3f}, {"glazing", &glazing, 0, 5},
-      {"contour", &contour, 0, 0.03f}, {"contour_l", &contourL, 0, 1}, {"contour_a", &contourA, -0.2f, 0.2f}, {"contour_b", &contourB, -0.2f, 0.2f}, {"dab", &dab, 0, 0.1f}, {"dab_length", &dabLength, 0.3f, 12}, {"touches", &touches, 0, 40},
+      {"contour", &contour, 0, 0.03f}, {"contour_face", &contourFace, 0.3f, 1}, {"contour_l", &contourL, 0, 1}, {"contour_a", &contourA, -0.2f, 0.2f}, {"contour_b", &contourB, -0.2f, 0.2f}, {"dab", &dab, 0, 0.1f}, {"dab_length", &dabLength, 0.3f, 12}, {"touches", &touches, 0, 40},
       {"divided", &divided, 0, 0.15f}, {"back_brush", &backBrush, 0, 0.1f}, {"dead_colour", &dead, 0, 1}};
   for (const Item& i : items) {
     if (name_ != i.name) continue;

@@ -386,6 +386,10 @@ std::vector<Pass> Painter::layers(const std::string& knife) const {
   for (const auto& [name, width, share] : {std::tuple{"features", 0.0042f, 8.f}, std::tuple{"features, fine", 0.0028f, 10.f}})
     add({.name = name, .tool = Tool::round, .width = std::max({width, style_.dab > 0 ? std::min(style_.dab, style_.finest) : style_.finest, 2.3f * canvas_.pixel / side}), .length = 9, .thickness = 3e-5f, .medium = 0.30f, .threshold = 0.012f, .least = 0.78f,
          .rounds = 3, .background = 0, .share = share});
+  // Finer touches over the brows, lids and lips, so that they are of one make with the rest; the irises are painted after them.
+  if (style_.dab > 0 && style_.dabLength < 1)
+    add({.name = "touches, fine", .tool = Tool::round, .width = std::max(0.5f * style_.dab, 2.3f * canvas_.pixel / side), .length = style_.dabLength, .thickness = 5e-5f,
+         .medium = 0.15f, .threshold = 0, .least = 0.80f, .rounds = 2, .background = 0, .dabs = true, .share = 4 * style_.touches});
   // Glazes: transparent colour in much oil over the dry paint deepens shadows and warms the flesh.
   add({.name = "glazes", .tool = Tool::soft, .width = 0.030f, .length = 5, .thickness = 1.6e-5f, .medium = 0.72f, .threshold = 0.016f, .rounds = 2,
        .pigments = mixer_.transparentPigments(), .kind = Pass::glaze, .background = 0, .wet = true, .share = 4});
@@ -771,7 +775,7 @@ Painter::Plan Painter::plan(const Pass& pass, int passIndex, int cx, int cy, int
   const bool behind = pass.layer == 0 && scene_.layers > 1;
   const float importance = pass.over ? 0.7f : behind ? 0.06f : scene_.importance.at(bx, by), subject = behind ? 0.f : scene_.subject.at(bx, by);
   if (importance < pass.finish * (1 - 0.5f * style_.freedom)) return p;
-  if (pass.dabs && importance > 0.88f) return p;  // eyes and mouth are drawn
+  if (pass.dabs && pass.least <= 0 && importance > 0.88f) return p;  // eyes and mouth get finer touches
   if (rng.unit() > pass.background + (pass.sitter - pass.background) * subject) return p;
   if (pass.kind == Pass::build ? worst < pass.threshold : pass.kind != Pass::draw && mean < pass.threshold / (0.45f + 0.9f * importance)) return p;
   // Where the cloth shall stay in view there is the first coat, no knife and no second thought.
@@ -807,6 +811,11 @@ Painter::Plan Painter::plan(const Pass& pass, int passIndex, int cx, int cy, int
         break;
       }
       if (steep >= 0) return p;
+      if (importance > 0.6f) {  // in the face only where it is dark already: lids, nostrils, between the lips; not along teeth
+        float around = 0;
+        for (int i = 0; i < 8; ++i) around += goal_.clamped(int(bx + 2 * width0 * std::cos(i * kPi / 4)), int(by + 2 * width0 * std::sin(i * kPi / 4))).x / 8;
+        if (goal_.clamped(bx, by).x > around - 0.03f) return p;
+      }
     }
   }
   if (thinly > 0.3f && pass.coat && mean < 0.60f) return p;  // rubbed over, not until every hollow is full (0.60: a sixth of it bare)
@@ -918,7 +927,11 @@ Painter::Plan Painter::plan(const Pass& pass, int passIndex, int cx, int cy, int
   if (!s.clean && pass.kind != Pass::light && pass.kind != Pass::build) s.recipe[kMedium] = std::max(0.f, 0.6f * oil - pass.medium) + (pass.over ? 0.15f * smooth(1.f, 0.4f, covered) : 0.f);
   s.seed = rng.next();
   if (pass.kind == Pass::draw) target = pass.contour ? Color{style_.contourL, style_.contourA, style_.contourB} : Color{0.32f, 0.02f, 0.03f};
-  if (pass.contour) s.width *= 1 - 0.5f * smooth(0.6f, 0.95f, importance);  // finer lines in the face
+  if (pass.contour) {  // finer lines in the face, and not quite as dark
+    const float in = smooth(0.5f, 0.9f, importance);
+    s.width = std::max(std::min(s.width, 2.f), s.width * (1 - 0.5f * in) * (1 + in * (style_.contourFace - 1)));
+    target = target + (sum - target) * (0.3f * in);
+  }
   p.stroke[0] = s;
   p.candidates = 1;
   // Freedom from the points of the photograph: by style, and where the goal is texture and not a feature.

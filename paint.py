@@ -356,6 +356,8 @@ def main():
     if face is not None:
         box, points = face
         face = np.array([(box[0] - dx) * s, (box[1] - dy) * s, box[2] * s, box[3] * s]), (points - [dx, dy]) * s
+        if "contour=" in look.replace(" ", ""):  # the lines in a small face are finer
+            look += f";contour_face={min(1.0, max(0.5, face[0][2] / bgr.shape[1] / 0.37)):.3f}"
     if not o.keep_noise:
         clean = quiet(bgr)
         print(f"noise and bands of the camera taken out: {np.abs(clean - bgr).mean():.2f} levels of 255 in the mean")

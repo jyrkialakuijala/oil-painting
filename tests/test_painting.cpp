@@ -345,6 +345,38 @@ static void supports(const PaintSet& paints) {
         "sackcloth is rougher than linen, linen than cotton, cotton than a panel, a panel than copper", of["jute"].first);
 }
 
+static void linesInTheFace(const std::string& pigments) {
+  // Contours are finer at the eyes of a small face, and nearly as wide as ever elsewhere.
+  const int w = 300, h = 360;
+  const Sitter it = sitter(w, h);
+  double wide[2][2] = {}, count[2][2] = {};
+  for (int k = 0; k < 2; ++k) {
+    Style style = styleByName("fauve");
+    style.set("wild", "0"), style.set("contour", "0.024"), style.set("contour_face", k ? "0.5" : "1");
+    const PaintSet paints = loadPaints(pigments, paletteByName(style.palette));
+    const Mixer mixer(paints, style.tubes);
+    Canvas canvas(w, h, 0.4f / h, paints);
+    canvas.prepareSupport("cotton", true, 1);
+    const Scene scene = lookAt(it.photo, it.masks, paints, 0, style);
+    Painter painter(canvas, scene, mixer, style, 3);
+    for (const Pass& p : painter.layers("none")) {
+      const size_t from = painter.records.size();
+      painter.run(p, p.contour ? 1500 : 60);
+      if (!p.contour) continue;
+      for (size_t i = from; i < painter.records.size(); ++i) {
+        const Stroke& s = painter.records[i].stroke;
+        const Point m = s.path[s.path.size() / 2];
+        const int j = scene.importance.clamped(int(m.x), int(m.y)) < 0.9f;
+        wide[k][j] += s.width, count[k][j] += 1;
+      }
+    }
+    for (int j = 0; j < 2; ++j) wide[k][j] /= std::max(1.0, count[k][j]);
+  }
+  check(count[0][0] > 0 && count[1][0] > 0 && count[1][1] > 0, "contours are set at the eyes and elsewhere, at the eyes", count[1][0]);
+  check(wide[1][0] < 0.75 * wide[0][0], "they are finer at the eyes of a small face, ratio of the widths", wide[1][0] / wide[0][0]);
+  check(std::fabs(wide[1][1] / wide[0][1] - 1) < 0.15, "and nearly as wide as before elsewhere, ratio", wide[1][1] / wide[0][1]);
+}
+
 static void drops(const PaintSet& paints) {
   // A brush set down without being led leaves one round spot, on a grid of any fineness.
   double area[2] = {}, wide[2] = {}, bare = 0, volume = 0;
@@ -433,7 +465,7 @@ int main(int argc, char** argv) {
   const PaintSet paints = loadPaints(pigments, paletteByName("full"));
   noiseAndBlur(), judgeByScale(), filmsOnTheCanvas(paints), palette(paints);
   supports(paints), ways(pigments);
-  drops(paints), ways(pigments);
+  drops(paints), linesInTheFace(pigments);
   wholePainting(pigments), otherGrid(pigments);
   std::printf(failed ? "%d FAILED\n" : "all passed\n", failed);
   return failed != 0;
